@@ -12,9 +12,17 @@ type MeetingMessages = Record<string, string>;
 const englishMessages: MeetingMessages = en;
 const intlCache = createIntlCache();
 
+export type MeetingPopup = {
+    close: () => void;
+    opener: unknown;
+    location: {
+        href: string;
+    };
+};
+
 export type MeetingActionDeps = {
     start: (channelId: string) => Promise<string>;
-    openWindow: (url: string) => void;
+    openWindow: () => MeetingPopup | null;
     notify: (message: string) => void;
 };
 
@@ -24,6 +32,13 @@ function formatMessage(id: string, defaultMessage: string): string {
 
 export function formatFallbackError(): string {
     return formatMessage('google_meet.start_error', 'Couldn’t start the Google Meet call. Please try again.');
+}
+
+export function formatPopupBlocked(): string {
+    return formatMessage(
+        'google_meet.popup_blocked',
+        'The Google Meet link was posted, but the browser blocked the new tab. Open it from the channel.',
+    );
 }
 
 export function isMeetURL(value: string): boolean {
@@ -37,13 +52,20 @@ function showError(message: string): void {
     window.alert(message);
 }
 
-function openInNewTab(url: string): void {
-    window.open(url, '_blank', 'noopener,noreferrer');
+function openBlankWindow(): MeetingPopup | null {
+    // Open the tab synchronously while the click still has a user gesture, then navigate it
+    // once the server has created the post. Nulling opener before navigation is the same
+    // isolation as noopener and prevents the Meet page from accessing the Mattermost window.
+    const popup = window.open('about:blank', '_blank');
+    if (popup) {
+        popup.opener = null;
+    }
+    return popup;
 }
 
 const defaultDeps: MeetingActionDeps = {
     start: startMeeting,
-    openWindow: openInNewTab,
+    openWindow: openBlankWindow,
     notify: showError,
 };
 
@@ -61,14 +83,21 @@ export async function startMeetingInChannel(channelId: string, deps: Partial<Mee
         return;
     }
 
+    const popup = openWindow();
     try {
         const meetingURL = await start(channelId);
         if (!isMeetURL(meetingURL)) {
+            popup?.close();
             notify(formatFallbackError());
             return;
         }
-        openWindow(meetingURL);
+        if (!popup) {
+            notify(formatPopupBlocked());
+            return;
+        }
+        popup.location.href = meetingURL;
     } catch (error) {
+        popup?.close();
         notify(errorMessage(error));
     }
 }

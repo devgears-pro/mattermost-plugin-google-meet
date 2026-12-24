@@ -1,6 +1,7 @@
 package kvstore
 
 import (
+	"strings"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/pluginapi"
@@ -44,13 +45,20 @@ type KVStore interface {
 
 	// DeleteOAuthState removes the pending OAuth state record.
 	DeleteOAuthState() error
+
+	// CleanupLegacyRoomKeys removes legacy v0.1.x per-channel `room_*` KV records.
+	// It returns the number of deleted records and the number of failed operations
+	// (a listing failure counts as one failure). It never returns or logs record values.
+	CleanupLegacyRoomKeys() (deleted, failed int)
 }
 
 // Keys are capped at 150 bytes, so keep names short and descriptive.
 const (
-	oauthRecordKey = "oauth_record"
-	calendarIDKey  = "calendar_id"
-	oauthStateKey  = "oauth_state"
+	oauthRecordKey        = "oauth_record"
+	calendarIDKey         = "calendar_id"
+	oauthStateKey         = "oauth_state"
+	legacyRoomKeyPrefix   = "room_"
+	legacyCleanupPageSize = 100
 )
 
 type Client struct {
@@ -112,4 +120,34 @@ func (kv Client) SetOAuthState(state OAuthState) error {
 
 func (kv Client) DeleteOAuthState() error {
 	return errors.Wrap(kv.client.KV.Delete(oauthStateKey), "failed to delete OAuth state")
+}
+
+// CleanupLegacyRoomKeys removes legacy v0.1.x per-channel room_* KV records on activation.
+// It lists only keys with the legacy prefix and deletes them without reading their values.
+func (kv Client) CleanupLegacyRoomKeys() (deleted, failed int) {
+	var keys []string
+	for page := 0; ; page++ {
+		batch, err := kv.client.KV.ListKeys(page, legacyCleanupPageSize, pluginapi.WithPrefix(legacyRoomKeyPrefix))
+		if err != nil {
+			failed++
+			break
+		}
+		for _, key := range batch {
+			if strings.HasPrefix(key, legacyRoomKeyPrefix) {
+				keys = append(keys, key)
+			}
+		}
+		if len(batch) < legacyCleanupPageSize {
+			break
+		}
+	}
+
+	for _, key := range keys {
+		if err := kv.client.KV.Delete(key); err != nil {
+			failed++
+			continue
+		}
+		deleted++
+	}
+	return deleted, failed
 }

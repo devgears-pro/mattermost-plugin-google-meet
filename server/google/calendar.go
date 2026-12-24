@@ -17,17 +17,23 @@ const (
 	calendarName           = "Mattermost Meet"
 	eventSummary           = "Mattermost Meet"
 	eventDuration          = 30 * time.Minute
-	defaultGetAttempts     = 3
-	defaultRetryDelay      = 400 * time.Millisecond
 	maxCalendarResponseLen = 1 << 20
 )
+
+// defaultRetryDelays is the bounded exponential backoff for pending conference data:
+// 400ms, 800ms, 1600ms and 3200ms (about 6s total waiting).
+var defaultRetryDelays = []time.Duration{
+	400 * time.Millisecond,
+	800 * time.Millisecond,
+	1600 * time.Millisecond,
+	3200 * time.Millisecond,
+}
 
 // CalendarClient calls the Google Calendar API with a shared access token.
 type CalendarClient struct {
 	BaseURL     string
 	HTTPClient  *http.Client
-	MaxAttempts int
-	RetryDelay  time.Duration
+	RetryDelays []time.Duration
 	Sleep       func(context.Context, time.Duration) error
 }
 
@@ -45,21 +51,11 @@ func (c *CalendarClient) httpClient() *http.Client {
 	return &http.Client{Timeout: defaultHTTPTimeout}
 }
 
-func (c *CalendarClient) maxAttempts() int {
-	if c.MaxAttempts > 0 {
-		return c.MaxAttempts
+func (c *CalendarClient) retryDelays() []time.Duration {
+	if c.RetryDelays != nil {
+		return c.RetryDelays
 	}
-	return defaultGetAttempts
-}
-
-func (c *CalendarClient) retryDelay() time.Duration {
-	if c.RetryDelay > 0 {
-		return c.RetryDelay
-	}
-	if c.Sleep != nil {
-		return time.Millisecond
-	}
-	return defaultRetryDelay
+	return defaultRetryDelays
 }
 
 type httpStatusError struct {
@@ -161,17 +157,22 @@ func (e *calendarEvent) conferenceFailed() bool {
 }
 
 type insertEventRequest struct {
-	Summary        string          `json:"summary"`
-	Start          eventDateTime   `json:"start"`
-	End            eventDateTime   `json:"end"`
-	Attendees      []attendee      `json:"attendees,omitempty"`
-	ConferenceData *conferenceData `json:"conferenceData"`
+	Summary                 string          `json:"summary"`
+	Start                   eventDateTime   `json:"start"`
+	End                     eventDateTime   `json:"end"`
+	Attendees               []attendee      `json:"attendees,omitempty"`
+	ConferenceData          *conferenceData `json:"conferenceData"`
+	GuestsCanSeeOtherGuests bool            `json:"guestsCanSeeOtherGuests"`
+	GuestsCanInviteOthers   bool            `json:"guestsCanInviteOthers"`
+	GuestsCanModify         bool            `json:"guestsCanModify"`
 }
 
 // InsertMeeting creates a 30-minute calendar event with a new Google Meet conference on the
 // shared account's secondary calendar. The event is intentionally never deleted: invitees can
 // join without the host only while the event exists. If Google returns conference data as
-// pending (or without a link yet), it polls events.get a few times.
+// pending (or without a link yet), it polls events.get with a bounded exponential backoff.
+// Guest visibility, invitation and modification are disabled so attendees cannot see each
+// other's emails or invite additional guests through Calendar.
 func (c *CalendarClient) InsertMeeting(ctx context.Context, accessToken, calendarID string, attendeeEmails []string, start time.Time) (string, error) {
 	requestID, err := NewUUID()
 	if err != nil {
@@ -185,10 +186,13 @@ func (c *CalendarClient) InsertMeeting(ctx context.Context, accessToken, calenda
 
 	startTime := start.UTC()
 	requestBody := insertEventRequest{
-		Summary:   eventSummary,
-		Start:     eventDateTime{DateTime: startTime.Format(time.RFC3339)},
-		End:       eventDateTime{DateTime: startTime.Add(eventDuration).Format(time.RFC3339)},
-		Attendees: attendees,
+		Summary:                 eventSummary,
+		Start:                   eventDateTime{DateTime: startTime.Format(time.RFC3339)},
+		End:                     eventDateTime{DateTime: startTime.Add(eventDuration).Format(time.RFC3339)},
+		Attendees:               attendees,
+		GuestsCanSeeOtherGuests: false,
+		GuestsCanInviteOthers:   false,
+		GuestsCanModify:         false,
 		ConferenceData: &conferenceData{
 			CreateRequest: &conferenceCreateRequest{
 				RequestID:             requestID,
@@ -214,7 +218,7 @@ func (c *CalendarClient) InsertMeeting(ctx context.Context, accessToken, calenda
 	}
 
 	current := &created
-	attempts := c.maxAttempts()
+	delays := c.retryDelays()
 	for attempt := 0; ; attempt++ {
 		if link := current.meetingURL(); link != "" && !current.conferencePending() {
 			return link, nil
@@ -222,13 +226,13 @@ func (c *CalendarClient) InsertMeeting(ctx context.Context, accessToken, calenda
 		if current.conferenceFailed() {
 			return "", ErrNoMeetingLink
 		}
-		if attempt >= attempts || current.ID == "" {
+		if attempt >= len(delays) || current.ID == "" {
 			if link := current.meetingURL(); link != "" {
 				return link, nil
 			}
 			return "", ErrNoMeetingLink
 		}
-		if err := c.wait(ctx, c.retryDelay()); err != nil {
+		if err := c.wait(ctx, delays[attempt]); err != nil {
 			return "", fmt.Errorf("waiting for Google Meet conference data: %w", err)
 		}
 		next, err := c.getEvent(ctx, accessToken, calendarID, current.ID)

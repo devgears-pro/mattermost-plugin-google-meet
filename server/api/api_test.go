@@ -205,7 +205,7 @@ func (g *apiGoogleServer) options() []meeting.Option {
 	return []meeting.Option{
 		meeting.WithGoogleEndpoints(g.server.URL+"/auth", g.server.URL+"/token", g.server.URL+"/calendar/v3"),
 		meeting.WithHTTPClient(g.server.Client()),
-		meeting.WithRetryDelay(time.Microsecond),
+		meeting.WithRetryDelays([]time.Duration{time.Microsecond}),
 	}
 }
 

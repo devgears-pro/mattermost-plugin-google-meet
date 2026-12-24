@@ -187,6 +187,10 @@ func (f *fakeStore) DeleteOAuthState() error {
 	return nil
 }
 
+func (f *fakeStore) CleanupLegacyRoomKeys() (int, int) {
+	return 0, 0
+}
+
 func newTestService(t *testing.T, cfg Config, opts ...Option) (*Service, *testAPI, *fakeStore) {
 	t.Helper()
 	rawAPI := &plugintest.API{}
@@ -196,7 +200,7 @@ func newTestService(t *testing.T, cfg Config, opts ...Option) (*Service, *testAP
 	client := pluginapi.NewClient(api, &plugintest.Driver{})
 	baseOpts := []Option{
 		WithClock(func() time.Time { return testNow }),
-		WithRetryDelay(time.Microsecond),
+		WithRetryDelays([]time.Duration{time.Microsecond}),
 	}
 	baseOpts = append(baseOpts, opts...)
 	service := NewService(api, client, store, func() Config { return cfg }, baseOpts...)

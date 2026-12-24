@@ -98,10 +98,10 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithRetryDelay overrides the delay between Google Calendar conference status polls.
-func WithRetryDelay(delay time.Duration) Option {
+// WithRetryDelays overrides the backoff schedule between Google Calendar conference status polls.
+func WithRetryDelays(delays []time.Duration) Option {
 	return func(s *Service) {
-		s.retryDelay = delay
+		s.retryDelays = delays
 	}
 }
 
@@ -115,7 +115,7 @@ type Service struct {
 	tokenURL        string
 	calendarBaseURL string
 	now             func() time.Time
-	retryDelay      time.Duration
+	retryDelays     []time.Duration
 	tokenLock       sync.Mutex
 }
 
@@ -132,7 +132,6 @@ func NewService(api plugin.API, client *pluginapi.Client, store kvstore.KVStore,
 		tokenURL:        google.OAuthExchangeEndpoint,
 		calendarBaseURL: google.CalendarAPIBaseURL,
 		now:             time.Now,
-		retryDelay:      400 * time.Millisecond,
 	}
 	for _, opt := range opts {
 		opt(service)
@@ -172,9 +171,9 @@ func (s *Service) oauthClient(cfg Config, redirectURI string) *google.OAuthClien
 
 func (s *Service) calendarClient() *google.CalendarClient {
 	return &google.CalendarClient{
-		BaseURL:    s.calendarBaseURL,
-		HTTPClient: s.httpClient,
-		RetryDelay: s.retryDelay,
+		BaseURL:     s.calendarBaseURL,
+		HTTPClient:  s.httpClient,
+		RetryDelays: s.retryDelays,
 	}
 }
 

@@ -64,7 +64,6 @@ func (ts *calendarTestServer) client() *CalendarClient {
 	return &CalendarClient{
 		BaseURL:    ts.server.URL + "/calendar/v3",
 		HTTPClient: ts.server.Client(),
-		RetryDelay: time.Millisecond,
 	}
 }
 
@@ -155,11 +154,14 @@ func TestInsertMeetingPayloadAndLink(t *testing.T) {
 	assert.Equal(t, "Bearer "+testAccessValue, req.Authorization)
 
 	var payload struct {
-		Summary        string                    `json:"summary"`
-		Start          struct{ DateTime string } `json:"start"`
-		End            struct{ DateTime string } `json:"end"`
-		Attendees      []struct{ Email string }  `json:"attendees"`
-		ConferenceData struct {
+		Summary                 string                    `json:"summary"`
+		Start                   struct{ DateTime string } `json:"start"`
+		End                     struct{ DateTime string } `json:"end"`
+		Attendees               []struct{ Email string }  `json:"attendees"`
+		GuestsCanSeeOtherGuests bool                      `json:"guestsCanSeeOtherGuests"`
+		GuestsCanInviteOthers   bool                      `json:"guestsCanInviteOthers"`
+		GuestsCanModify         bool                      `json:"guestsCanModify"`
+		ConferenceData          struct {
 			CreateRequest struct {
 				RequestID             string                `json:"requestId"`
 				ConferenceSolutionKey struct{ Type string } `json:"conferenceSolutionKey"`
@@ -175,6 +177,12 @@ func TestInsertMeetingPayloadAndLink(t *testing.T) {
 	assert.Equal(t, "bob@example.com", payload.Attendees[1].Email)
 	assert.Regexp(t, regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`), payload.ConferenceData.CreateRequest.RequestID)
 	assert.Equal(t, "hangoutsMeet", payload.ConferenceData.CreateRequest.ConferenceSolutionKey.Type)
+	assert.False(t, payload.GuestsCanSeeOtherGuests)
+	assert.False(t, payload.GuestsCanInviteOthers)
+	assert.False(t, payload.GuestsCanModify)
+	assert.Contains(t, string(req.Body), `"guestsCanSeeOtherGuests":false`)
+	assert.Contains(t, string(req.Body), `"guestsCanInviteOthers":false`)
+	assert.Contains(t, string(req.Body), `"guestsCanModify":false`)
 
 	for _, recorded := range requests {
 		assert.NotEqual(t, http.MethodDelete, recorded.Method, "calendar events must never be deleted")
@@ -212,7 +220,6 @@ func TestInsertMeetingRetriesPendingConference(t *testing.T) {
 
 	var delays []time.Duration
 	client := ts.client()
-	client.MaxAttempts = 3
 	client.Sleep = func(_ context.Context, delay time.Duration) error {
 		delays = append(delays, delay)
 		return nil
@@ -223,7 +230,7 @@ func TestInsertMeetingRetriesPendingConference(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "https://meet.google.com/abc-defg-hij", link)
 	assert.Equal(t, 2, eventGets)
-	assert.Len(t, delays, 2)
+	assert.Equal(t, []time.Duration{400 * time.Millisecond, 800 * time.Millisecond}, delays)
 
 	requests := ts.recorded()
 	require.Len(t, requests, 3)
@@ -237,19 +244,28 @@ func TestInsertMeetingRetriesPendingConference(t *testing.T) {
 }
 
 func TestInsertMeetingPendingRetriesExhausted(t *testing.T) {
-	ts := newCalendarTestServer(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+	ts := newCalendarTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
 		writeJSONResponse(w, http.StatusOK, `{"id":"event-1","conferenceData":{"createRequest":{"status":{"statusCode":"pending"}}}}`)
 	})
 
+	var delays []time.Duration
 	client := ts.client()
-	client.MaxAttempts = 2
-	client.Sleep = func(context.Context, time.Duration) error { return nil }
+	client.Sleep = func(_ context.Context, delay time.Duration) error {
+		delays = append(delays, delay)
+		return nil
+	}
 
 	link, err := client.InsertMeeting(context.Background(), testAccessValue, "cal-1", []string{"alice@example.com"}, time.Now())
 
 	assert.ErrorIs(t, err, ErrNoMeetingLink)
 	assert.Empty(t, link)
-	require.Len(t, ts.recorded(), 3) // insert + two GET retries
+	assert.Equal(t, []time.Duration{
+		400 * time.Millisecond,
+		800 * time.Millisecond,
+		1600 * time.Millisecond,
+		3200 * time.Millisecond,
+	}, delays)
+	require.Len(t, ts.recorded(), 5) // insert + four GET retries, about 6s total backoff
 }
 
 func TestInsertMeetingReturnsLinkAfterRetriesEvenIfPending(t *testing.T) {
@@ -264,8 +280,7 @@ func TestInsertMeetingReturnsLinkAfterRetriesEvenIfPending(t *testing.T) {
 	})
 
 	client := ts.client()
-	client.MaxAttempts = 1
-	client.Sleep = func(context.Context, time.Duration) error { return nil }
+	client.RetryDelays = []time.Duration{0}
 
 	link, err := client.InsertMeeting(context.Background(), testAccessValue, "cal-1", nil, time.Now())
 
@@ -332,8 +347,7 @@ func TestInsertMeetingHTTPErrors(t *testing.T) {
 			writeJSONResponse(w, http.StatusUnauthorized, `{}`)
 		})
 		client := ts.client()
-		client.MaxAttempts = 1
-		client.Sleep = func(context.Context, time.Duration) error { return nil }
+		client.RetryDelays = []time.Duration{0}
 
 		_, err := client.InsertMeeting(context.Background(), testAccessValue, "cal-1", nil, time.Now())
 
@@ -348,6 +362,7 @@ func TestInsertMeetingWaitContextCanceled(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	client := ts.client()
+	client.RetryDelays = []time.Duration{time.Millisecond}
 	client.Sleep = func(ctx context.Context, _ time.Duration) error {
 		cancel()
 		return ctx.Err()

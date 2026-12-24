@@ -1,7 +1,9 @@
 package kvstore
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,5 +170,86 @@ func TestOAuthState(t *testing.T) {
 		_, err := store.GetOAuthState()
 
 		assert.ErrorContains(t, err, "failed to get OAuth state")
+	})
+}
+
+func TestCleanupLegacyRoomKeys(t *testing.T) {
+	deleteValue := mock.MatchedBy(func(value []byte) bool {
+		return value == nil
+	})
+
+	t.Run("deletes only room_ keys without reading values", func(t *testing.T) {
+		store, api := newTestKVStore(t)
+		api.On("KVListWithOptions", 0, legacyCleanupPageSize, model.PluginKVListOptions{Prefix: legacyRoomKeyPrefix}).
+			Return([]string{"room_channel-1", "calendar_id", "room_channel-2"}, nil).Once()
+		api.On("KVSetWithOptions", "room_channel-1", deleteValue, model.PluginKVSetOptions{}).Return(true, nil).Once()
+		api.On("KVSetWithOptions", "room_channel-2", deleteValue, model.PluginKVSetOptions{}).Return(true, nil).Once()
+
+		deleted, failed := store.CleanupLegacyRoomKeys()
+
+		assert.Equal(t, 2, deleted)
+		assert.Equal(t, 0, failed)
+		api.AssertNotCalled(t, "KVGet", mock.Anything)
+		api.AssertNotCalled(t, "KVSetWithOptions", "calendar_id", mock.Anything, mock.Anything)
+	})
+
+	t.Run("pages through legacy keys before deleting", func(t *testing.T) {
+		store, api := newTestKVStore(t)
+		firstPage := make([]string, legacyCleanupPageSize)
+		for i := range firstPage {
+			firstPage[i] = fmt.Sprintf("room_channel-%03d", i)
+		}
+		api.On("KVListWithOptions", 0, legacyCleanupPageSize, model.PluginKVListOptions{Prefix: legacyRoomKeyPrefix}).
+			Return(firstPage, nil).Once()
+		api.On("KVListWithOptions", 1, legacyCleanupPageSize, model.PluginKVListOptions{Prefix: legacyRoomKeyPrefix}).
+			Return([]string{"room_channel-last"}, nil).Once()
+		api.On("KVSetWithOptions",
+			mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, legacyRoomKeyPrefix) }),
+			deleteValue,
+			model.PluginKVSetOptions{},
+		).Return(true, nil)
+
+		deleted, failed := store.CleanupLegacyRoomKeys()
+
+		assert.Equal(t, legacyCleanupPageSize+1, deleted)
+		assert.Equal(t, 0, failed)
+		api.AssertNumberOfCalls(t, "KVSetWithOptions", legacyCleanupPageSize+1)
+	})
+
+	t.Run("returns an empty cleanup when no legacy keys exist", func(t *testing.T) {
+		store, api := newTestKVStore(t)
+		api.On("KVListWithOptions", 0, legacyCleanupPageSize, model.PluginKVListOptions{Prefix: legacyRoomKeyPrefix}).
+			Return([]string{}, nil).Once()
+
+		deleted, failed := store.CleanupLegacyRoomKeys()
+
+		assert.Equal(t, 0, deleted)
+		assert.Equal(t, 0, failed)
+	})
+
+	t.Run("counts failed deletions and continues", func(t *testing.T) {
+		store, api := newTestKVStore(t)
+		api.On("KVListWithOptions", 0, legacyCleanupPageSize, model.PluginKVListOptions{Prefix: legacyRoomKeyPrefix}).
+			Return([]string{"room_channel-1", "room_channel-2"}, nil).Once()
+		api.On("KVSetWithOptions", "room_channel-1", deleteValue, model.PluginKVSetOptions{}).Return(true, nil).Once()
+		api.On("KVSetWithOptions", "room_channel-2", deleteValue, model.PluginKVSetOptions{}).
+			Return(false, model.NewAppError("KVSet", "plugin.kv.set.app_error", nil, "db down", http.StatusInternalServerError)).Once()
+
+		deleted, failed := store.CleanupLegacyRoomKeys()
+
+		assert.Equal(t, 1, deleted)
+		assert.Equal(t, 1, failed)
+	})
+
+	t.Run("counts a listing failure without deleting anything", func(t *testing.T) {
+		store, api := newTestKVStore(t)
+		api.On("KVListWithOptions", 0, legacyCleanupPageSize, model.PluginKVListOptions{Prefix: legacyRoomKeyPrefix}).
+			Return([]string(nil), model.NewAppError("KVList", "plugin.kv.list.app_error", nil, "db down", http.StatusInternalServerError)).Once()
+
+		deleted, failed := store.CleanupLegacyRoomKeys()
+
+		assert.Equal(t, 0, deleted)
+		assert.Equal(t, 1, failed)
+		api.AssertNotCalled(t, "KVSetWithOptions", mock.Anything, mock.Anything, mock.Anything)
 	})
 }

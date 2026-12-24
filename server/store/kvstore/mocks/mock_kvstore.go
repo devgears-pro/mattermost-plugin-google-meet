@@ -40,6 +40,21 @@ func (m *MockKVStore) EXPECT() *MockKVStoreMockRecorder {
 	return m.recorder
 }
 
+// CleanupLegacyRoomKeys mocks base method.
+func (m *MockKVStore) CleanupLegacyRoomKeys() (int, int) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CleanupLegacyRoomKeys")
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(int)
+	return ret0, ret1
+}
+
+// CleanupLegacyRoomKeys indicates an expected call of CleanupLegacyRoomKeys.
+func (mr *MockKVStoreMockRecorder) CleanupLegacyRoomKeys() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CleanupLegacyRoomKeys", reflect.TypeOf((*MockKVStore)(nil).CleanupLegacyRoomKeys))
+}
+
 // DeleteCalendarID mocks base method.
 func (m *MockKVStore) DeleteCalendarID() error {
 	m.ctrl.T.Helper()

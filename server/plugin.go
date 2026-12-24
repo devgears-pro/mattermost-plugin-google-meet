@@ -48,6 +48,7 @@ func (p *Plugin) OnActivate() error {
 	p.client = pluginapi.NewClient(p.API, p.Driver)
 
 	p.kvstore = kvstore.NewKVStore(p.client)
+	p.cleanupLegacyRoomRecords()
 	p.meetings = meeting.NewService(p.API, p.client, p.kvstore, p.meetingConfig)
 
 	commandClient, err := command.NewCommandHandler(p.API, p.client, p.meetings)
@@ -59,6 +60,18 @@ func (p *Plugin) OnActivate() error {
 	p.httpHandler = api.NewHandler(p.API, p.meetings)
 
 	return nil
+}
+
+// cleanupLegacyRoomRecords removes old v0.1.x per-channel room_* KV records on activation.
+// Cleanup is best-effort and logs only record counts, never keys or values.
+func (p *Plugin) cleanupLegacyRoomRecords() {
+	deleted, failed := p.kvstore.CleanupLegacyRoomKeys()
+	if deleted > 0 {
+		p.API.LogInfo("Removed legacy Google Meet room records", "deleted", deleted)
+	}
+	if failed > 0 {
+		p.API.LogWarn("Failed to clean up some legacy Google Meet room records", "failed", failed)
+	}
 }
 
 func (p *Plugin) meetingConfig() meeting.Config {

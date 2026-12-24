@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,20 +16,51 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type loggedEntry struct {
+	level  string
+	msg    string
+	fields map[string]any
+}
+
 type quietTestAPI struct {
 	*plugintest.API
 	errorLogs []string
+	entries   []loggedEntry
 }
 
 func newQuietTestAPI(rawAPI *plugintest.API) *quietTestAPI {
 	return &quietTestAPI{API: rawAPI}
 }
 
-func (a *quietTestAPI) LogDebug(string, ...any) {}
-func (a *quietTestAPI) LogInfo(string, ...any)  {}
-func (a *quietTestAPI) LogWarn(string, ...any)  {}
-func (a *quietTestAPI) LogError(msg string, _ ...any) {
+func (a *quietTestAPI) record(level, msg string, keyValuePairs []any) {
+	fields := map[string]any{}
+	for i := 0; i+1 < len(keyValuePairs); i += 2 {
+		if key, ok := keyValuePairs[i].(string); ok {
+			fields[key] = keyValuePairs[i+1]
+		}
+	}
+	a.entries = append(a.entries, loggedEntry{level: level, msg: msg, fields: fields})
+}
+
+func (a *quietTestAPI) LogDebug(msg string, keyValuePairs ...any) {
+	a.record("debug", msg, keyValuePairs)
+}
+
+func (a *quietTestAPI) LogInfo(msg string, keyValuePairs ...any) {
+	a.record("info", msg, keyValuePairs)
+}
+
+func (a *quietTestAPI) LogWarn(msg string, keyValuePairs ...any) {
+	a.record("warn", msg, keyValuePairs)
+}
+
+func (a *quietTestAPI) LogError(msg string, keyValuePairs ...any) {
+	a.record("error", msg, keyValuePairs)
 	a.errorLogs = append(a.errorLogs, msg)
+}
+
+func expectEmptyLegacyCleanup(rawAPI *plugintest.API) {
+	rawAPI.On("KVListWithOptions", 0, 100, model.PluginKVListOptions{Prefix: "room_"}).Return([]string{}, nil).Once()
 }
 
 func TestOnConfigurationChange(t *testing.T) {
@@ -165,6 +197,7 @@ func TestPluginHooks(t *testing.T) {
 		registered = command
 		return true
 	})).Return(nil).Once()
+	expectEmptyLegacyCleanup(rawAPI)
 	rawAPI.On("HasPermissionTo", "regular-user", model.PermissionManageSystem).Return(false).Once()
 	rawAPI.On("KVGet", "oauth_state").Return(nil, nil).Once()
 	rawAPI.On("LogAuditRec", mock.Anything).Once()
@@ -202,6 +235,55 @@ func TestPluginHooks(t *testing.T) {
 	p.ServeHTTP(nil, callbackRecorder, callbackRequest)
 	assert.Equal(t, http.StatusBadRequest, callbackRecorder.Code)
 	assert.Contains(t, callbackRecorder.Body.String(), "Couldn’t connect the Google account")
+}
+
+func TestOnActivateCleansLegacyRoomKeys(t *testing.T) {
+	deleteValue := mock.MatchedBy(func(value []byte) bool { return value == nil })
+
+	t.Run("deletes legacy records and logs only counts", func(t *testing.T) {
+		rawAPI := &plugintest.API{}
+		t.Cleanup(func() { rawAPI.AssertExpectations(t) })
+		rawAPI.On("KVListWithOptions", 0, 100, model.PluginKVListOptions{Prefix: "room_"}).
+			Return([]string{"room_channel-one", "room_channel-two"}, nil).Once()
+		rawAPI.On("KVSetWithOptions", "room_channel-one", deleteValue, model.PluginKVSetOptions{}).Return(true, nil).Once()
+		rawAPI.On("KVSetWithOptions", "room_channel-two", deleteValue, model.PluginKVSetOptions{}).Return(true, nil).Once()
+		rawAPI.On("RegisterCommand", mock.Anything).Return(nil).Once()
+		api := newQuietTestAPI(rawAPI)
+		p := &Plugin{}
+		p.API = api
+		p.Driver = &plugintest.Driver{}
+
+		require.NoError(t, p.OnActivate())
+
+		require.Len(t, api.entries, 1)
+		assert.Equal(t, "info", api.entries[0].level)
+		assert.Equal(t, "Removed legacy Google Meet room records", api.entries[0].msg)
+		assert.Equal(t, 2, api.entries[0].fields["deleted"])
+		assert.NotContains(t, fmt.Sprint(api.entries[0]), "room_channel-one")
+		assert.NotContains(t, fmt.Sprint(api.entries[0]), "room_channel-two")
+	})
+
+	t.Run("logs only a sanitized failure count when cleanup fails", func(t *testing.T) {
+		rawAPI := &plugintest.API{}
+		t.Cleanup(func() { rawAPI.AssertExpectations(t) })
+		rawAPI.On("KVListWithOptions", 0, 100, model.PluginKVListOptions{Prefix: "room_"}).
+			Return([]string(nil), model.NewAppError("KVList", "plugin.kv.list.app_error", nil, "secret key room_value detail", http.StatusInternalServerError)).Once()
+		rawAPI.On("RegisterCommand", mock.Anything).Return(nil).Once()
+		api := newQuietTestAPI(rawAPI)
+		p := &Plugin{}
+		p.API = api
+		p.Driver = &plugintest.Driver{}
+
+		require.NoError(t, p.OnActivate())
+
+		require.Len(t, api.entries, 1)
+		assert.Equal(t, "warn", api.entries[0].level)
+		assert.Equal(t, "Failed to clean up some legacy Google Meet room records", api.entries[0].msg)
+		assert.Equal(t, 1, api.entries[0].fields["failed"])
+		assert.Len(t, api.entries[0].fields, 1)
+		assert.NotContains(t, fmt.Sprint(api.entries[0]), "secret key")
+		assert.NotContains(t, fmt.Sprint(api.entries[0]), "room_value")
+	})
 }
 
 func TestSiteURLAndMeetingConfig(t *testing.T) {

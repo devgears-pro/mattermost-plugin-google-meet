@@ -68,6 +68,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Generate plugin manifest
+        working-directory: .
         run: make apply
 
       - name: Setup Bun

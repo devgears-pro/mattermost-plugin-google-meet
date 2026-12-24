@@ -122,9 +122,10 @@ jobs:
       - name: Check bundle contents
         run: |
           test -f dist/pro.devgears.google-meet.tar.gz
-          tar -tzf dist/pro.devgears.google-meet.tar.gz | grep -q 'pro.devgears.google-meet/plugin.json'
-          tar -tzf dist/pro.devgears.google-meet.tar.gz | grep -q 'pro.devgears.google-meet/assets/icon.svg'
-          tar -tzf dist/pro.devgears.google-meet.tar.gz | grep -q 'pro.devgears.google-meet/webapp/dist/main.js'
+          tar -tzf dist/pro.devgears.google-meet.tar.gz > bundle-contents.txt
+          grep -qx 'pro.devgears.google-meet/plugin.json' bundle-contents.txt
+          grep -qx 'pro.devgears.google-meet/assets/icon.svg' bundle-contents.txt
+          grep -qx 'pro.devgears.google-meet/webapp/dist/main.js' bundle-contents.txt
 
       - name: Upload plugin bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

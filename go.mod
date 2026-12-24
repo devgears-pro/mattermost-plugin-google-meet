@@ -1,6 +1,6 @@
 module github.com/devgears-pro/mattermost-plugin-google-meet
 
-go 1.26.12
+go 1.27.5
 
 require (
 	github.com/gorilla/mux v1.8.1

@@ -116,12 +116,18 @@ jobs:
         with:
           bun-version: 1.5.0
 
+      - name: Check plugin manifest
+        run: make manifest-check
+
       - name: Build plugin bundle
         run: make dist
 
-      - name: Check bundle contents
+      - name: Check bundle contents and checksum
         run: |
           test -f dist/pro.devgears.google-meet.tar.gz
+          test -f dist/pro.devgears.google-meet.tar.gz.sha256
+          (cd dist && sha256sum -c pro.devgears.google-meet.tar.gz.sha256)
+          cat dist/pro.devgears.google-meet.tar.gz.sha256
           tar -tzf dist/pro.devgears.google-meet.tar.gz > bundle-contents.txt
           grep -qx 'pro.devgears.google-meet/plugin.json' bundle-contents.txt
           grep -qx 'pro.devgears.google-meet/assets/icon.svg' bundle-contents.txt
@@ -131,7 +137,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pro.devgears.google-meet
-          path: dist/pro.devgears.google-meet.tar.gz
+          path: |
+            dist/pro.devgears.google-meet.tar.gz
+            dist/pro.devgears.google-meet.tar.gz.sha256
           retention-days: 5
 
   security:

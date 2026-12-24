@@ -28,6 +28,15 @@ default: all
 include build/setup.mk
 
 BUN_REQUIRED := $(shell tr -d '\r\n' < .bun-version 2>/dev/null)
+GO_REQUIRED := $(shell awk '/^go /{print $$2; exit}' go.mod 2>/dev/null)
+
+.PHONY: check-go
+check-go:
+	@active=$$($(GO) env GOVERSION 2>/dev/null); \
+	if [ "$$active" != "go$(GO_REQUIRED)" ]; then \
+		echo "Go $(GO_REQUIRED) is required (go.mod); active Go is $${active:-not found}. Install Go $(GO_REQUIRED)." >&2; \
+		exit 1; \
+	fi
 
 .PHONY: check-bun
 check-bun:
@@ -131,12 +140,12 @@ check: check-style test
 
 ## Ensures the plugin manifest is valid
 .PHONY: manifest-check
-manifest-check:
+manifest-check: check-go
 	./build/bin/manifest check
 
 ## Propagates plugin manifest information into the server/ and webapp/ folders.
 .PHONY: apply
-apply:
+apply: check-go
 	./build/bin/manifest apply
 
 ## Install go tools
@@ -147,7 +156,7 @@ install-go-tools:
 
 ## Runs eslint and golangci-lint
 .PHONY: check-style
-check-style: check-bun manifest-check apply webapp/node_modules install-go-tools
+check-style: check-go check-bun manifest-check apply webapp/node_modules install-go-tools
 	@echo Checking for style guide compliance
 
 ifneq ($(HAS_WEBAPP),)
@@ -166,7 +175,7 @@ endif
 
 ## Builds the server, if it exists, for all supported architectures, unless MM_SERVICESETTINGS_ENABLEDEVELOPER is set.
 .PHONY: server
-server:
+server: check-go
 ifneq ($(HAS_SERVER),)
 ifneq ($(MM_DEBUG),)
 	$(info DEBUG mode is on; to disable, unset MM_DEBUG)
@@ -193,18 +202,25 @@ ifneq ($(HAS_WEBAPP),)
 endif
 
 ## Builds the webapp, if it exists.
-.PHONY: webapp
-webapp: check-bun webapp/node_modules
 ifneq ($(HAS_WEBAPP),)
+WEBAPP_SOURCES := $(shell find webapp/src -type f 2>/dev/null) $(wildcard webapp/package.json webapp/bun.lock webapp/webpack.config.js webapp/tsconfig.json webapp/babel.config.js)
+
+webapp/dist/main.js: $(WEBAPP_SOURCES) | check-bun webapp/node_modules
 ifeq ($(MM_DEBUG),)
 	cd webapp && $(BUN) run build;
 else
 	cd webapp && $(BUN) run debug;
 endif
+
+.PHONY: webapp
+webapp: webapp/dist/main.js
 endif
 
 ## Generates a tar bundle of the plugin for install.
 .PHONY: bundle
+ifneq ($(HAS_WEBAPP),)
+bundle: webapp/dist/main.js
+endif
 bundle:
 	rm -rf dist/
 	mkdir -p dist/$(PLUGIN_ID)
@@ -238,7 +254,7 @@ deploy: dist
 
 ## Builds and installs the plugin to a server, updating the webapp automatically when changed.
 .PHONY: watch
-watch: check-bun apply webapp/node_modules server bundle
+watch: check-go check-bun apply webapp/node_modules server webapp bundle
 ifeq ($(MM_DEBUG),)
 	cd webapp && $(BUN) run build:watch
 else
@@ -298,7 +314,7 @@ test-scripts:
 ## Runs server, build-tool and webapp unit tests without touching dist/.
 ## Explicit package paths keep Go from scanning webapp/node_modules.
 .PHONY: test
-test: check-bun install-go-tools test-scripts
+test: check-go check-bun install-go-tools test-scripts
 ifneq ($(HAS_SERVER),)
 	$(GOBIN)/gotestsum -- -v ./server/... ./build/...
 endif
@@ -308,7 +324,7 @@ endif
 
 ## Runs the same unit tests with CI-friendly test output without touching dist/.
 .PHONY: test-ci
-test-ci: check-bun install-go-tools test-scripts
+test-ci: check-go check-bun install-go-tools test-scripts
 ifneq ($(HAS_SERVER),)
 	$(GOBIN)/gotestsum --format standard-verbose --junitfile report.xml -- ./server/... ./build/...
 endif
@@ -326,7 +342,7 @@ endif
 
 ## Measures Go statement coverage, prints the report and enforces the threshold.
 .PHONY: server-coverage
-server-coverage: apply install-go-tools test-scripts
+server-coverage: check-go apply install-go-tools test-scripts
 ifneq ($(HAS_SERVER),)
 	$(GO) test $(GO_TEST_FLAGS) -covermode=atomic -coverprofile=server/coverage.out ./server/ ./server/api ./server/command ./server/meeting ./server/store/kvstore
 	$(GO) tool cover -func=server/coverage.out
@@ -335,7 +351,7 @@ endif
 
 ## Runs the webapp tests with coverage and enforces the Jest coverage thresholds.
 .PHONY: webapp-coverage
-webapp-coverage: check-bun webapp/node_modules
+webapp-coverage: check-go apply check-bun webapp/node_modules
 ifneq ($(HAS_WEBAPP),)
 	cd webapp && $(BUN) run coverage
 endif
@@ -410,7 +426,7 @@ logs-watch:
 help:
 	@cat Makefile build/*.mk | grep -v '\.PHONY' |  grep -v '\help:' | grep -B1 -E '^[a-zA-Z0-9_.-]+:.*' | sed -e "s/:.*//" | sed -e "s/^## //" |  grep -v '\-\-' | sed '1!G;h;$$!d' | awk 'NR%2{printf "\033[36m%-30s\033[0m",$$0;next;}1' | sort
 
-mock:
+mock: check-go
 ifneq ($(HAS_SERVER),)
 	go install go.uber.org/mock/mockgen@v0.6.0
 	$(GOBIN)/mockgen -destination=server/command/mocks/mock_commands.go -package=mocks github.com/devgears-pro/mattermost-plugin-google-meet/server/command Command

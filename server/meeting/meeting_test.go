@@ -621,3 +621,113 @@ func TestFormattedPostUsesCanonicalRoomURL(t *testing.T) {
 	assert.NotContains(t, post, "](")
 	assert.NotContains(t, post, "\uFEFF")
 }
+
+func TestCheckCanManage(t *testing.T) {
+	t.Run("allows system admins", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true)
+
+		require.NoError(t, service.checkCanManage(testUserID, testChannelID))
+	})
+
+	t.Run("rejects users without read permission", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(false)
+
+		assert.ErrorIs(t, service.checkCanManage(testUserID, testChannelID), ErrForbidden)
+	})
+
+	t.Run("returns channel not found", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(nil, model.NewAppError("GetChannel", "app.channel.get.existing.app_error", nil, "", http.StatusNotFound))
+
+		assert.ErrorIs(t, service.checkCanManage(testUserID, testChannelID), ErrChannelNotFound)
+	})
+
+	t.Run("wraps channel lookup errors", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(nil, model.NewAppError("GetChannel", "app.channel.get.existing.app_error", nil, "db down", http.StatusInternalServerError))
+
+		err := service.checkCanManage(testUserID, testChannelID)
+
+		assert.ErrorContains(t, err, "failed to get channel")
+	})
+
+	t.Run("rejects a public channel member without the channel_admin role", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{ChannelId: testChannelID, UserId: testUserID, Roles: model.ChannelUserRoleId}, nil)
+
+		assert.ErrorIs(t, service.checkCanManage(testUserID, testChannelID), ErrForbidden)
+	})
+
+	t.Run("rejects a public channel member with no membership record", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(nil, model.NewAppError("GetChannelMember", "app.channel.get_member.missing.app_error", nil, "", http.StatusNotFound))
+
+		assert.ErrorIs(t, service.checkCanManage(testUserID, testChannelID), ErrForbidden)
+	})
+
+	t.Run("wraps public channel member lookup errors", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(nil, model.NewAppError("GetChannelMember", "app.channel.get_member.app_error", nil, "db down", http.StatusInternalServerError))
+
+		err := service.checkCanManage(testUserID, testChannelID)
+
+		assert.ErrorContains(t, err, "failed to get channel member")
+	})
+
+	t.Run("rejects a nil channel member", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypePrivate}, nil)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(nil, nil)
+
+		assert.ErrorIs(t, service.checkCanManage(testUserID, testChannelID), ErrForbidden)
+	})
+
+	t.Run("allows a private channel admin", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypePrivate}, nil)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{ChannelId: testChannelID, UserId: testUserID, Roles: model.ChannelAdminRoleId}, nil)
+
+		require.NoError(t, service.checkCanManage(testUserID, testChannelID))
+	})
+
+	t.Run("wraps direct message participant lookup errors", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeDirect}, nil)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(nil, model.NewAppError("GetChannelMember", "app.channel.get_member.app_error", nil, "db down", http.StatusInternalServerError))
+
+		err := service.checkCanManage(testUserID, testChannelID)
+
+		assert.ErrorContains(t, err, "failed to get channel member")
+	})
+
+	t.Run("rejects unsupported channel types", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelType("X")}, nil)
+
+		assert.ErrorIs(t, service.checkCanManage(testUserID, testChannelID), ErrForbidden)
+	})
+}

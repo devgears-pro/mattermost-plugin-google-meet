@@ -66,6 +66,26 @@ test('startMeeting omits an empty topic and keeps the SiteURL path', async () =>
     );
 });
 
+test('startMeeting includes the session CSRF token header for POST requests', async () => {
+    const token = 'test-csrf-token';
+    document.cookie = `MMCSRF=${token}`;
+    try {
+        fetchMock.mockResolvedValue(mockResponse({meeting_url: meetingURL}));
+
+        await startMeeting('channel-id');
+
+        expect(fetchMock).toHaveBeenCalledWith(
+            pluginStartURL,
+            expect.objectContaining({
+                method: 'post',
+                headers: expect.objectContaining({'X-CSRF-Token': token}),
+            }),
+        );
+    } finally {
+        document.cookie = 'MMCSRF=; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+    }
+});
+
 test('startMeeting uses the server error message from a failed response', async () => {
     fetchMock.mockResolvedValue(mockResponse({error: 'No Google Meet room is configured for this channel'}, 400));
 

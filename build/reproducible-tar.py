@@ -2,6 +2,7 @@
 """Create a deterministic tar.gz archive from dist/<plugin-id>/."""
 
 import gzip
+import hashlib
 import os
 import sys
 import tarfile
@@ -16,14 +17,14 @@ def add_entry(archive: tarfile.TarFile, name: str, path: str) -> None:
     info.uname = "root"
     info.gname = "root"
 
+    if os.path.islink(path):
+        raise SystemExit(f"refusing symlink in bundle: {path}")
     if os.path.isdir(path):
         info.type = tarfile.DIRTYPE
         info.mode = 0o755
         info.size = 0
         archive.addfile(info)
         return
-    if os.path.islink(path):
-        raise SystemExit(f"refusing symlink in bundle: {path}")
     if not os.path.isfile(path):
         raise SystemExit(f"unsupported file type in bundle: {path}")
 
@@ -59,6 +60,14 @@ def main() -> None:
             with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as archive:
                 for name, path in entries:
                     add_entry(archive, name, path)
+
+    digest = hashlib.sha256()
+    with open(output, "rb") as archive_file:
+        for chunk in iter(lambda: archive_file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    checksum_name = os.path.basename(output) + ".sha256"
+    with open(output + ".sha256", "w", encoding="utf-8") as checksum_file:
+        checksum_file.write(f"{digest.hexdigest()}  {os.path.basename(output)}\n")
 
 
 if __name__ == "__main__":

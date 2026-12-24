@@ -4,8 +4,9 @@ Thanks for helping improve Google Meet for Mattermost.
 
 ## Requirements
 
-- Go version from `go.mod`.
+- Go `1.27.5` (pinned in `go.mod`, checked by `make check-go`, and used by CI).
 - Bun `1.5.0` (pinned in `.bun-version` and `package.json`). Node.js is not required.
+- Python 3 (required by `build/reproducible-tar.py`; override with `PYTHON=...` if needed).
 
 ## Setup
 
@@ -25,7 +26,8 @@ make test                 # Go, build-tool and webapp tests, without touching di
 make test-scripts         # release script tests
 make test-coverage        # explicit Go + webapp coverage reports and thresholds
 make check                # style checks + tests
-make dist                 # deterministic dist/pro.devgears.google-meet.tar.gz
+make manifest-check       # validate plugin.json
+make dist                 # deterministic dist/pro.devgears.google-meet.tar.gz + .sha256 sidecar
 ```
 
 CI runs the same lint, typecheck, coverage, build, pinned `govulncheck@v1.11.0`, `bun audit --production`, CodeQL and OpenSSF Scorecard checks. Coverage thresholds are 85% globally for both Go and webapp tests.

@@ -152,7 +152,7 @@ The code is split by responsibility:
 - **Error handling**: validation and business errors return JSON. Unexpected panics are recovered, logged and returned as a plain-text 500 so the plugin process stays up; internal error details are never returned to clients.
 - **No secrets or external calls**: the plugin stores no OAuth tokens or secrets, makes no outbound HTTP requests, and only stores room URLs in plugin KV. Error details are logged server-side with `LogError` and generic messages are returned to clients; logs never include message content or tokens.
 - **Audit trail**: starting a meeting and setting/clearing a room write Mattermost audit records, including denied attempts. Records contain actor, session, IP address and request path metadata plus the validated channel ID and result; they never contain room URLs, topics, message content or tokens.
-- **Supply chain**: dependencies are pinned in `bun.lock` and `go.sum`; CI runs lint, type checks, coverage tests, a bundle build, pinned `govulncheck@v1.11.0`, `bun audit --production`, CodeQL and OpenSSF Scorecard. Dev-only ESLint/Jest toolchain advisories reported by a full `bun audit` do not ship in the plugin bundle.
+- **Supply chain**: dependencies are pinned in `bun.lock` and `go.sum`; CI runs lint, type checks, coverage tests, manifest validation, a bundle build, pinned `govulncheck@v1.11.0`, `bun audit --production`, CodeQL and OpenSSF Scorecard. Release artifacts include a `.sha256` sidecar. Dev-only ESLint/Jest toolchain advisories reported by a full `bun audit` do not ship in the plugin bundle.
 
 ## FAQ
 
@@ -187,8 +187,11 @@ The webapp tooling uses Bun 1.5.0 for install, scripts, build and tests. CI and 
 
 Requirements:
 
-- Go version from `go.mod`.
+- Go `1.27.5` (pinned by the `go` directive in `go.mod`, checked by `make check-go`, and used by CI).
 - Bun `1.5.0` (pinned in `.bun-version` and `package.json` `packageManager`).
+- Python 3 (used by `build/reproducible-tar.py` for deterministic archives; `make` calls `python3` through the `PYTHON` variable).
+
+`make dist` writes both `dist/pro.devgears.google-meet.tar.gz` and its `.sha256` sidecar.
 
 ```bash
 make apply                 # generate server/manifest.go and webapp/src/manifest.ts
@@ -200,7 +203,8 @@ make test-scripts          # release script tests
 make test-coverage         # Go + webapp coverage reports and 85% thresholds
 make check                 # style checks + tests
 make watch                 # webapp watch plus plugin bundle rebuild
-make dist                  # build deterministic dist/pro.devgears.google-meet.tar.gz
+make manifest-check        # validate plugin.json
+make dist                  # build deterministic dist/pro.devgears.google-meet.tar.gz + .sha256
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor workflow and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.

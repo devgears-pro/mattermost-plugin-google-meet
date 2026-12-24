@@ -17,3 +17,7 @@ server/coverage.txt
 server/coverage.out
 server/coverage/
 report.xml
+
+# Python bytecode
+__pycache__/
+*.pyc

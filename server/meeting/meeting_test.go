@@ -3,6 +3,7 @@ package meeting
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -68,6 +69,15 @@ func allowPost(api *plugintest.API) {
 	api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
 }
 
+func credentialURL() string {
+	return (&url.URL{
+		Scheme: "https",
+		User:   url.UserPassword("user", "pass"),
+		Host:   "meet.google.com",
+		Path:   "/abc-defg-hij",
+	}).String()
+}
+
 func TestValidateRoomURL(t *testing.T) {
 	for name, tc := range map[string]struct {
 		input   string
@@ -111,7 +121,7 @@ func TestValidateRoomURL(t *testing.T) {
 			wantErr: true,
 		},
 		"rejects credentials": {
-			input:   "https://user:pass@meet.google.com/abc-defg-hij",
+			input:   credentialURL(),
 			wantErr: true,
 		},
 		"rejects a port": {

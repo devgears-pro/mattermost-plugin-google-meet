@@ -1,21 +1,23 @@
 # AGENTS.md
 
-Mattermost plugin starter template: a Go server plugin (`server/`) and a React/TypeScript webapp plugin (`webapp/`). Either half can be deleted; the Makefile skips whatever `plugin.json` doesn't declare.
+Google Meet for Mattermost: a Go server plugin (`server/`) and a React/TypeScript webapp plugin (`webapp/`). Either half can be deleted; the Makefile skips whatever `plugin.json` doesn't declare.
 
-**Before editing `server/`, read `server/AGENTS.md`. Before editing `webapp/`, read `webapp/AGENTS.md`.** Step-by-step guides for adding a slash command, HTTP endpoint, webhook, setting or webapp UI are in `README.md` under "Modifying the server boilerplate" and "Modifying the webapp boilerplate".
+**Before editing `server/`, read `server/AGENTS.md`. Before editing `webapp/`, read `webapp/AGENTS.md`.** See `README.md` for architecture and `CONTRIBUTING.md` for the contributor workflow.
 
 ## Commands
 
-While iterating, run the narrow command; `make test` and `make check-style` reinstall Go tools first, and `make test` also rebuilds the bundle.
+While iterating, run the narrow command; `make test` and `make check-style` reinstall Go tools first, and `make test` also rebuilds the bundle. The webapp tooling uses Bun `1.5.0`.
 
 ```bash
-SKIP_DOCKER_TESTS=1 go test ./server/...       # server unit tests only
-go test ./server/channelstatus -run TestSet     # single test
-cd webapp && npx jest src/manifest.test.tsx    # single webapp test
-go vet ./... && golangci-lint run ./...        # server lint
-cd webapp && npm run lint && npm run check-types
-make test                                      # full check before pushing
-make mock                                      # regenerate mocks after changing command.Command or kvstore.KVStore
+go test ./server/...                              # server unit tests
+go test ./server/meeting -run TestSetRoom         # single test
+cd webapp && bun run test -- src/manifest.test.tsx # single webapp test
+go vet ./... && golangci-lint run ./...           # server lint
+cd webapp && bun run lint && bun run check-types
+make test-coverage                                # Go and webapp coverage thresholds
+make check                                        # full check before pushing
+make dist                                         # build the plugin bundle
+make mock                                         # regenerate mocks after changing command.Command or kvstore.KVStore
 ```
 
 `make help` lists the rest (deploy, watch, release bumps, debugger attach).
@@ -24,7 +26,7 @@ make mock                                      # regenerate mocks after changing
 
 - `plugin.json` is the source of truth for ID, version, and settings. `make apply` generates `server/manifest.go` and `webapp/src/manifest.ts` from it; both are gitignored, so never edit them. A fresh checkout doesn't compile until `make apply` runs. Never edit `dist/`, `server/dist/` or `webapp/dist/`.
 - Project-specific make targets go in `build/custom.mk`.
-- `min_server_version` is 11.7.0, the oldest supported ESR. Don't use plugin API methods, host webapp exports or React 19 APIs newer than that without bumping it. CI runs the integration tests against that server version.
+- `min_server_version` is 11.7.0, the oldest supported ESR. Don't use plugin API methods, host webapp exports or React 19 APIs newer than that without bumping it. CI runs lint, typecheck, coverage tests, build, security checks and CodeQL.
 
 ## Rules that apply everywhere
 

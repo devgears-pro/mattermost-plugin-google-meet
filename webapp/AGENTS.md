@@ -23,7 +23,7 @@ Adapted from the Mattermost webapp's `webapp/AGENTS.md` and `STYLE_GUIDE.md` so 
 
 ## Styling
 
-- Co-locate `my_component.css` with `my_component.tsx`. Root class is the plugin name plus the component in PascalCase (`.StarterTemplate-ChannelStatusSidebar`; plain CSS is global, so the prefix keeps it from clashing with the host or other plugins), BEM children (`.StarterTemplate-ChannelStatusSidebar__heading`), modifiers as a separate class. No `!important`, inline `style`, or element selectors.
+- Co-locate `my_component.css` with `my_component.tsx`. Root class is the plugin name plus the component in PascalCase (`.GoogleMeet-Icon`; plain CSS is global, so the prefix keeps it from clashing with the host or other plugins), BEM children (`.GoogleMeet-Icon__glyph`), modifiers as a separate class. No `!important`, inline `style`, or element selectors.
 - Colors from host theme variables (`--center-channel-color`, `--button-bg`, `--error-text`; `rgba(var(--center-channel-color-rgb), 0.72)` for transparency). Spacing, radius, elevation, type and motion from Compass tokens (`--spacing-m`, `--font-size-100`, `--line-height-100`, `--font-weight-semibold`). Never hard-code those. Pills use `var(--radius-pill)`: the webapp's `--radius-full` is `50%`.
 
 ## Accessibility and i18n
@@ -39,10 +39,10 @@ Adapted from the Mattermost webapp's `webapp/AGENTS.md` and `STYLE_GUIDE.md` so 
 - Only `http:`/`https:` URLs from user data go into `href` or `src`.
 - No tokens or secrets in `localStorage` or Redux, and no third-party API calls with credentials from the browser; route them through the plugin server.
 - Check `event.origin` in every `message` listener.
-- Before releasing: `npm audit --omit=dev` (0 advisories is the bar for the shipped bundle).
+- Before releasing: `bun audit --production` (0 advisories is the bar for the shipped bundle).
 
 ## Tests
 
-- React Testing Library with a real Redux store and `IntlProvider`; mock `client` at the module boundary (see `channel_status_sidebar.test.tsx` and `channel_status/test_utils.tsx`).
+- React Testing Library with a real Redux store and `IntlProvider`; mock `client` at the module boundary (see `src/index.test.tsx` and `src/meeting.test.ts`).
 - `await userEvent...`; `fireEvent` only for focus/blur, scroll, image load or fake timers.
 - Query by role first (`getByRole` > text/placeholder > label/alt/title > `getByTestId`). No snapshots: assert `toBeVisible` and ARIA attributes.

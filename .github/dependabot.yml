@@ -8,7 +8,7 @@ updates:
       go-minor-patch:
         update-types: ["minor", "patch"]
 
-  - package-ecosystem: "npm"
+  - package-ecosystem: "bun"
     directory: "/webapp"
     schedule:
       interval: "monthly"
@@ -22,7 +22,7 @@ updates:
       - dependency-name: "@types/react"
       - dependency-name: "@types/react-dom"
     groups:
-      npm-minor-patch:
+      bun-minor-patch:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"

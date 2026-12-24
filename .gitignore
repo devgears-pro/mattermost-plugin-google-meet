@@ -11,3 +11,9 @@ server/manifest.go
 
 # VS Code
 .vscode
+
+# Coverage and CI reports
+server/coverage.txt
+server/coverage.out
+server/coverage/
+report.xml

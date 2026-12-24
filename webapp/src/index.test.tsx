@@ -34,9 +34,18 @@ type HeaderButtonRegistration = {
     tooltipText: ReactElement<{id: string; defaultMessage: string}>;
 };
 
+function onlyRegistration(registrations: HeaderButtonRegistration[]): HeaderButtonRegistration {
+    expect(registrations).toHaveLength(1);
+    const registration = registrations[0];
+    if (!registration) {
+        throw new Error('Expected one channel header button registration');
+    }
+    return registration;
+}
+
 function newTestContext() {
     const registrations: HeaderButtonRegistration[] = [];
-    const registerTranslations = jest.fn();
+    const registerTranslations = jest.fn<void, [(locale: string) => Record<string, string>]>();
     const registry = {
         registerTranslations,
         registerChannelHeaderButtonAction: jest.fn((
@@ -50,6 +59,8 @@ function newTestContext() {
         }),
     } as unknown as PluginRegistry;
 
+    // The selectors only read entities.general.config and entities.channels.currentChannelId;
+    // cast the minimal fixture to the host's full store types.
     const state = {
         entities: {
             general: {config: {SiteURL: 'http://localhost:8065'}},
@@ -76,10 +87,18 @@ test('registers the channel header button with the Google Meet icon and tooltip'
     await new Plugin().initialize(registry, store);
 
     expect(mockSetSiteURL).toHaveBeenCalledWith('http://localhost:8065');
-    expect(registerTranslations).toHaveBeenCalledWith(expect.any(Function));
+    const getTranslations = registerTranslations.mock.calls[0]?.[0];
+    if (!getTranslations) {
+        throw new Error('Expected translations to be registered');
+    }
+    expect(getTranslations('en')).toMatchObject({
+        'google_meet.start_error': 'Couldn’t start the Google Meet call. Please try again.',
+        'google_meet.title': 'Google Meet',
+    });
+    expect(getTranslations('uk')).toEqual({});
     expect(registrations).toHaveLength(1);
 
-    const {icon, dropdownText, tooltipText} = registrations[0];
+    const {icon, dropdownText, tooltipText} = onlyRegistration(registrations);
     expect(dropdownText.props).toMatchObject({id: 'google_meet.title', defaultMessage: 'Google Meet'});
     expect(tooltipText.props).toMatchObject({id: 'google_meet.title', defaultMessage: 'Google Meet'});
 
@@ -94,7 +113,7 @@ test('starts a meeting for the channel and opens the return URL in a new tab', a
     const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
     const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
 
-    await registrations[0].action({id: 'channel-id'} as Channel);
+    await onlyRegistration(registrations).action({id: 'channel-id'} as Channel);
 
     expect(mockStartMeeting).toHaveBeenCalledWith('channel-id');
     expect(openSpy).toHaveBeenCalledWith('https://meet.google.com/abc-defg-hij', '_blank', 'noopener,noreferrer');
@@ -107,7 +126,7 @@ test('uses the current channel when no channel is passed', async () => {
     mockStartMeeting.mockResolvedValue('https://meet.google.com/abc-defg-hij');
     jest.spyOn(window, 'open').mockImplementation(() => null);
 
-    await registrations[0].action();
+    await onlyRegistration(registrations).action();
 
     expect(mockStartMeeting).toHaveBeenCalledWith('channel-id');
 });
@@ -119,7 +138,7 @@ test('shows the server error when starting a meeting fails', async () => {
     const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
     const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
 
-    await registrations[0].action({id: 'channel-id'} as Channel);
+    await onlyRegistration(registrations).action({id: 'channel-id'} as Channel);
 
     expect(alertSpy).toHaveBeenCalledWith('No Google Meet room is configured for this channel');
     expect(openSpy).not.toHaveBeenCalled();
@@ -132,7 +151,7 @@ test('shows a generic error when the request cannot be sent', async () => {
     const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
     const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
 
-    await registrations[0].action({id: 'channel-id'} as Channel);
+    await onlyRegistration(registrations).action({id: 'channel-id'} as Channel);
 
     expect(alertSpy).toHaveBeenCalledWith('Couldn’t start the Google Meet call. Please try again.');
     expect(openSpy).not.toHaveBeenCalled();

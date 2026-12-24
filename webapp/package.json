@@ -1,5 +1,6 @@
 {
   "private": true,
+  "packageManager": "bun@1.5.0",
   "scripts": {
     "build": "webpack --mode=production",
     "build:watch": "webpack --mode=production --watch",
@@ -7,9 +8,10 @@
     "debug:watch": "webpack --mode=development --watch",
     "lint": "eslint --ignore-pattern node_modules --ignore-pattern dist --ext=.js,.jsx,tsx,ts . --quiet --cache",
     "fix": "eslint --ignore-pattern node_modules --ignore-pattern dist --ext=.js,.jsx,tsx,ts . --quiet --fix --cache",
-    "test": "jest --forceExit --detectOpenHandles --verbose",
+    "test": "jest --forceExit --detectOpenHandles --coverage --verbose",
     "test:watch": "jest --watch",
-    "test-ci": "jest --forceExit --detectOpenHandles --maxWorkers=2",
+    "test-ci": "jest --forceExit --detectOpenHandles --maxWorkers=2 --coverage --ci",
+    "coverage": "jest --forceExit --detectOpenHandles --coverage --coverageReporters=text --coverageReporters=text-summary",
     "check-types": "tsc"
   },
   "devDependencies": {
@@ -67,17 +69,27 @@
       "/non_npm_dependencies/"
     ],
     "clearMocks": true,
+    "coverageDirectory": "coverage",
     "collectCoverageFrom": [
-      "src/**/*.{js,jsx,ts,tsx}"
+      "src/**/*.{js,jsx,ts,tsx}",
+      "!src/types/**"
     ],
     "coverageReporters": [
       "lcov",
+      "text",
       "text-summary"
     ],
+    "coverageThreshold": {
+      "global": {
+        "branches": 85,
+        "functions": 85,
+        "lines": 85,
+        "statements": 85
+      }
+    },
     "moduleNameMapper": {
       "^.+\\.(jpg|jpeg|png|gif|eot|otf|webp|svg|ttf|woff|woff2|mp4|webm|wav|mp3|m4a|aac|oga)$": "identity-obj-proxy",
-      "^.+\\.css$": "identity-obj-proxy",
-      "^.*i18n.*\\.(json)$": "<rootDir>/tests/i18n_mock.json"
+      "^.+\\.css$": "identity-obj-proxy"
     },
     "moduleDirectories": [
       "src",

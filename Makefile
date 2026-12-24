@@ -1,5 +1,5 @@
 GO ?= $(shell command -v go 2> /dev/null)
-NPM ?= npm
+BUN ?= bun
 CURL ?= $(shell command -v curl 2> /dev/null)
 MM_DEBUG ?=
 GOPATH ?= $(shell go env GOPATH)
@@ -26,42 +26,18 @@ default: all
 # Verify environment, and define PLUGIN_ID, PLUGIN_VERSION, HAS_SERVER and HAS_WEBAPP as needed.
 include build/setup.mk
 
-ifneq ($(HAS_WEBAPP),)
-ifneq ($(wildcard .nvmrc),)
-NODE_REQUIRED := $(patsubst v%,%,$(shell tr -d '\r\n' < .nvmrc))
-NODE_REQUIRED_MAJOR := $(firstword $(subst ., ,$(NODE_REQUIRED)))
-# Prefer the exact .nvmrc version installed through nvm. Fall back to the active Node.js when its major version matches.
-NODE_BIN := $(shell bash -c '\
-	nvm_dir="$${NVM_DIR:-}"; \
-	if [ -z "$$nvm_dir" ]; then \
-		if [ -s "$${XDG_CONFIG_HOME:-/dev/null}/nvm/nvm.sh" ]; then \
-			nvm_dir="$$XDG_CONFIG_HOME/nvm"; \
-		else \
-			nvm_dir="$$HOME/.nvm"; \
-		fi; \
-	fi; \
-	if [ -s "$$nvm_dir/nvm.sh" ]; then \
-		. "$$nvm_dir/nvm.sh" --no-use 2>/dev/null; \
-		v=$$(nvm which "$(NODE_REQUIRED)" 2>/dev/null) && dirname "$$v"; \
-	elif [ -x "$$nvm_dir/versions/node/v$(NODE_REQUIRED)/bin/node" ]; then \
-		echo "$$nvm_dir/versions/node/v$(NODE_REQUIRED)/bin"; \
-	fi')
-ifneq ($(NODE_BIN),)
-override PATH := $(NODE_BIN):$(PATH)
-export PATH
-endif
-endif
-endif
+BUN_REQUIRED := $(shell tr -d '\r\n' < .bun-version 2>/dev/null)
 
-.PHONY: check-node
-check-node:
-	@if [ -n "$(NODE_REQUIRED)" ] && [ -z "$(NODE_BIN)" ]; then \
-		active=$$(node --version 2>/dev/null | sed 's/^v//'); \
-		active_major=$$(printf '%s' "$$active" | cut -d. -f1); \
-		if [ "$$active_major" != "$(NODE_REQUIRED_MAJOR)" ]; then \
-			echo ".nvmrc requires Node.js $(NODE_REQUIRED); active Node.js is $${active:-not found}. Install a Node.js $(NODE_REQUIRED_MAJOR).x release or run 'nvm install'" >&2; \
-			exit 1; \
-		fi; \
+.PHONY: check-bun
+check-bun:
+	@if ! command -v "$(BUN)" >/dev/null 2>&1; then \
+		echo "Bun $(BUN_REQUIRED) is required to build the webapp. Install it from https://bun.sh." >&2; \
+		exit 1; \
+	fi
+	@active=$$($(BUN) --version 2>/dev/null); \
+	if [ "$$active" != "$(BUN_REQUIRED)" ]; then \
+		echo ".bun-version requires Bun $(BUN_REQUIRED); active Bun is $${active:-not found}. Install Bun $(BUN_REQUIRED) from https://bun.sh." >&2; \
+		exit 1; \
 	fi
 
 BUNDLE_NAME ?= $(PLUGIN_ID)-$(PLUGIN_VERSION).tar.gz
@@ -148,6 +124,10 @@ major-rc: ## to bump major release candidate version (semver)
 .PHONY: all
 all: check-style test dist
 
+## Runs style checks and tests.
+.PHONY: check
+check: check-style test
+
 ## Ensures the plugin manifest is valid
 .PHONY: manifest-check
 manifest-check:
@@ -161,17 +141,17 @@ apply:
 ## Install go tools
 install-go-tools:
 	@echo Installing go tools
-	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.9.0
+	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 	$(GO) install gotest.tools/gotestsum@v1.13.0
 
 ## Runs eslint and golangci-lint
 .PHONY: check-style
-check-style: check-node manifest-check apply webapp/node_modules install-go-tools
+check-style: check-bun manifest-check apply webapp/node_modules install-go-tools
 	@echo Checking for style guide compliance
 
 ifneq ($(HAS_WEBAPP),)
-	cd webapp && npm run lint
-	cd webapp && npm run check-types
+	cd webapp && $(BUN) run lint
+	cd webapp && $(BUN) run check-types
 endif
 
 # It's highly recommended to run go-vet first
@@ -204,21 +184,21 @@ else
 endif
 endif
 
-## Ensures NPM dependencies are installed without having to run this all the time.
-webapp/node_modules: $(wildcard webapp/package.json) $(wildcard .nvmrc) | check-node
+## Ensures Bun dependencies are installed without having to run this all the time.
+webapp/node_modules: webapp/package.json webapp/bun.lock .bun-version | check-bun
 ifneq ($(HAS_WEBAPP),)
-	cd webapp && $(NPM) install
+	cd webapp && $(BUN) install --frozen-lockfile
 	touch $@
 endif
 
 ## Builds the webapp, if it exists.
 .PHONY: webapp
-webapp: check-node webapp/node_modules
+webapp: check-bun webapp/node_modules
 ifneq ($(HAS_WEBAPP),)
 ifeq ($(MM_DEBUG),)
-	cd webapp && $(NPM) run build;
+	cd webapp && $(BUN) run build;
 else
-	cd webapp && $(NPM) run debug;
+	cd webapp && $(BUN) run debug;
 endif
 endif
 
@@ -261,7 +241,7 @@ deploy: dist
 
 ## Builds and installs the plugin to a server, updating the webapp automatically when changed.
 .PHONY: watch
-watch: check-node apply server bundle
+watch: check-bun apply server bundle
 ifeq ($(MM_DEBUG),)
 	cd webapp && $(NPM) run build:watch
 else
@@ -318,25 +298,25 @@ detach: setup-attach
 ## container. That image is published for linux/amd64 only — an arm64 host runs it
 ## emulated — so that is the single binary the server will ever look for.
 .PHONY: test
-test: check-node install-go-tools
+test: check-bun install-go-tools
 	$(MAKE) dist MM_SERVICESETTINGS_ENABLEDEVELOPER=true DEFAULT_GOOS=linux DEFAULT_GOARCH=amd64
 ifneq ($(HAS_SERVER),)
 	$(GOBIN)/gotestsum -- -v ./...
 endif
 ifneq ($(HAS_WEBAPP),)
-	cd webapp && $(NPM) run test;
+	cd webapp && $(BUN) run test;
 endif
 
 ## Runs any lints and unit tests defined for the server and webapp, if they exist, optimized
 ## for a CI environment.
 .PHONY: test-ci
-test-ci: check-node install-go-tools
+test-ci: check-bun install-go-tools
 	$(MAKE) dist MM_SERVICESETTINGS_ENABLEDEVELOPER=true DEFAULT_GOOS=linux DEFAULT_GOARCH=amd64
 ifneq ($(HAS_SERVER),)
 	$(GOBIN)/gotestsum --format standard-verbose --junitfile report.xml -- ./...
 endif
 ifneq ($(HAS_WEBAPP),)
-	cd webapp && $(NPM) run test;
+	cd webapp && $(BUN) run test:ci;
 endif
 
 ## Creates a coverage report for the server code.
@@ -347,14 +327,34 @@ ifneq ($(HAS_SERVER),)
 	$(GO) tool cover -html=server/coverage.txt
 endif
 
+## Measures Go statement coverage, prints the report and enforces the threshold.
+.PHONY: server-coverage
+server-coverage: apply install-go-tools
+ifneq ($(HAS_SERVER),)
+	$(GO) test $(GO_TEST_FLAGS) -covermode=atomic -coverprofile=server/coverage.out ./server/ ./server/api ./server/command ./server/meeting ./server/store/kvstore
+	$(GO) tool cover -func=server/coverage.out
+	GO="$(GO)" ./build/check-coverage.sh server/coverage.out 85
+endif
+
+## Runs the webapp tests with coverage and enforces the Jest coverage thresholds.
+.PHONY: webapp-coverage
+webapp-coverage: check-bun webapp/node_modules
+ifneq ($(HAS_WEBAPP),)
+	cd webapp && $(BUN) run coverage
+endif
+
+## Runs Go and webapp tests with coverage reports and thresholds.
+.PHONY: test-coverage
+test-coverage: server-coverage webapp-coverage
+
 ## Extract strings for translation from the source code.
 .PHONY: i18n-extract
-i18n-extract: check-node
+i18n-extract: check-bun
 ifneq ($(HAS_WEBAPP),)
 ifeq ($(HAS_MM_UTILITIES),)
 	@echo "You must clone github.com/mattermost/mattermost-utilities repo in .. to use this command"
 else
-	cd $(MM_UTILITIES_DIR) && npm install && npm run babel && node mmjstool/build/index.js i18n extract-webapp --webapp-dir $(PWD)/webapp
+	cd $(MM_UTILITIES_DIR) && $(BUN) install && $(BUN) run babel && $(BUN) mmjstool/build/index.js i18n extract-webapp --webapp-dir $(PWD)/webapp
 endif
 endif
 
@@ -389,9 +389,12 @@ clean:
 	rm -fr dist/
 ifneq ($(HAS_SERVER),)
 	rm -fr server/coverage.txt
+	rm -fr server/coverage.out
+	rm -fr server/coverage
 	rm -fr server/dist
 endif
 ifneq ($(HAS_WEBAPP),)
+	rm -fr webapp/coverage
 	rm -fr webapp/junit.xml
 	rm -fr webapp/dist
 	rm -fr webapp/node_modules

@@ -2,8 +2,11 @@ package main
 
 import (
 	"reflect"
+	"strings"
 
 	"github.com/pkg/errors"
+
+	"github.com/devgears-pro/mattermost-plugin-google-meet/server/meeting"
 )
 
 // configuration captures the plugin's external configuration as exposed in the Mattermost server
@@ -18,9 +21,8 @@ import (
 // If you add non-reference types to your configuration struct, be sure to rewrite Clone as a deep
 // copy appropriate for your types.
 type configuration struct {
-	// WebhookSecret authenticates calls to the /webhook endpoint. It's a "generated" setting,
-	// so admins can rotate it from the System Console.
-	WebhookSecret string
+	// MeetURL is the default Google Meet room URL used in channels without a channel override.
+	MeetURL string
 }
 
 // Clone shallow copies the configuration. Your implementation may require a deep copy if
@@ -71,6 +73,25 @@ func (p *Plugin) setConfiguration(configuration *configuration) {
 	p.configuration = configuration
 }
 
+// validateConfiguration requires the default Meet URL and checks it's a Google Meet room URL.
+func validateConfiguration(c *configuration) error {
+	if c == nil {
+		return errors.New("MeetURL is required and must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
+	}
+
+	trimmed := strings.TrimSpace(c.MeetURL)
+	if trimmed == "" {
+		return errors.New("MeetURL is required and must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
+	}
+
+	normalized, err := meeting.ValidateRoomURL(trimmed)
+	if err != nil {
+		return errors.Wrap(err, "MeetURL must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
+	}
+	c.MeetURL = normalized
+	return nil
+}
+
 // OnConfigurationChange is invoked when configuration changes may have been made.
 func (p *Plugin) OnConfigurationChange() error {
 	configuration := new(configuration)
@@ -78,6 +99,10 @@ func (p *Plugin) OnConfigurationChange() error {
 	// Load the public configuration fields from the Mattermost server configuration.
 	if err := p.API.LoadPluginConfiguration(configuration); err != nil {
 		return errors.Wrap(err, "failed to load plugin configuration")
+	}
+
+	if err := validateConfiguration(configuration); err != nil {
+		return err
 	}
 
 	p.setConfiguration(configuration)

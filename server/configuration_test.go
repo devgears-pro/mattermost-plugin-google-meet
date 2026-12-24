@@ -1,0 +1,75 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestValidateConfiguration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		input   string
+		want    string
+		wantErr bool
+	}{
+		"accepts a Meet room URL": {
+			input: "https://meet.google.com/abc-defg-hij",
+			want:  "https://meet.google.com/abc-defg-hij",
+		},
+		"trims surrounding whitespace": {
+			input: "  https://meet.google.com/abc-defg-hij  ",
+			want:  "https://meet.google.com/abc-defg-hij",
+		},
+		"normalizes the host": {
+			input: "https://MEET.GOOGLE.COM/abc-defg-hij",
+			want:  "https://meet.google.com/abc-defg-hij",
+		},
+		"accepts query parameters": {
+			input: "https://meet.google.com/abc-defg-hij?authuser=0",
+			want:  "https://meet.google.com/abc-defg-hij?authuser=0",
+		},
+		"rejects a missing URL": {
+			input:   "",
+			wantErr: true,
+		},
+		"rejects whitespace only": {
+			input:   "   ",
+			wantErr: true,
+		},
+		"rejects http": {
+			input:   "http://meet.google.com/abc-defg-hij",
+			wantErr: true,
+		},
+		"rejects another host": {
+			input:   "https://example.com/abc-defg-hij",
+			wantErr: true,
+		},
+		"rejects a lookalike host": {
+			input:   "https://meet.google.com.evil.example/abc-defg-hij",
+			wantErr: true,
+		},
+		"rejects a missing room path": {
+			input:   "https://meet.google.com/",
+			wantErr: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &configuration{MeetURL: tc.input}
+
+			err := validateConfiguration(c)
+
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "MeetURL")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, c.MeetURL)
+		})
+	}
+
+	t.Run("rejects a nil configuration", func(t *testing.T) {
+		assert.Error(t, validateConfiguration(nil))
+	})
+}

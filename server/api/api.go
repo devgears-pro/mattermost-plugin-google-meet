@@ -3,7 +3,6 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,20 +15,19 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/pluginapi/experimental/bot/logger"
 
-	"github.com/mattermost/mattermost-plugin-starter-template/server/channelstatus"
+	"github.com/devgears-pro/mattermost-plugin-google-meet/server/meeting"
 )
 
 // Handler routes the requests the server forwards to the plugin's ServeHTTP hook.
 type Handler struct {
-	pluginAPI     plugin.API
-	statuses      *channelstatus.Service
-	webhookSecret func() string
-	router        *mux.Router
+	pluginAPI plugin.API
+	meetings  *meeting.Service
+	router    *mux.Router
 }
 
-// NewHandler reads webhookSecret on every request, so a changed setting applies without reactivating the plugin.
-func NewHandler(pluginAPI plugin.API, statuses *channelstatus.Service, webhookSecret func() string) *Handler {
-	h := &Handler{pluginAPI: pluginAPI, statuses: statuses, webhookSecret: webhookSecret}
+// NewHandler serves the plugin's authenticated routes under /api/v1.
+func NewHandler(pluginAPI plugin.API, meetings *meeting.Service) *Handler {
+	h := &Handler{pluginAPI: pluginAPI, meetings: meetings}
 	h.router = h.initRouter()
 	return h
 }
@@ -42,19 +40,12 @@ func (h *Handler) initRouter() *mux.Router {
 	// logRequests comes first so it records the 500 written by recoverPanic.
 	router.Use(h.logRequests, h.recoverPanic, limitRequestBody, setSecurityHeaders)
 
-	// External services have no Mattermost session, so webhooks sit outside the
-	// authenticated subrouter and prove themselves with a shared secret instead.
-	router.HandleFunc("/webhook", h.handleWebhook).Methods(http.MethodPost)
-
 	apiRouter := router.PathPrefix("/api/v1").Subrouter()
 	apiRouter.Use(h.MattermostAuthorizationRequired)
 
 	// The server only checks CSRF tokens on non-GET requests, so anything that changes
 	// state must use POST, PUT, PATCH or DELETE.
-	apiRouter.HandleFunc("/hello", h.HelloWorld).Methods(http.MethodGet)
-	apiRouter.HandleFunc("/channels/{channel_id}/status", h.handleGetStatus).Methods(http.MethodGet)
-	apiRouter.HandleFunc("/channels/{channel_id}/status", h.handleSetStatus).Methods(http.MethodPut)
-	apiRouter.HandleFunc("/channels/{channel_id}/status", h.handleClearStatus).Methods(http.MethodDelete)
+	apiRouter.HandleFunc("/start", h.handleStart).Methods(http.MethodPost)
 
 	return router
 }
@@ -62,7 +53,7 @@ func (h *Handler) initRouter() *mux.Router {
 type pluginContextKey struct{}
 
 // ServeHTTP has the plugin hook's signature; the plugin's ServeHTTP passes its arguments straight through.
-// The root URL is currently <siteUrl>/plugins/com.mattermost.plugin-starter-template/api/v1/. Replace com.mattermost.plugin-starter-template with the plugin ID.
+// The root URL is <siteUrl>/plugins/pro.devgears.google-meet/api/v1/.
 func (h *Handler) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http.Request) {
 	h.router.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), pluginContextKey{}, c)))
 }
@@ -74,7 +65,7 @@ func (h *Handler) MattermostAuthorizationRequired(next http.Handler) http.Handle
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		userID := r.Header.Get("Mattermost-User-ID")
 		if userID == "" {
-			http.Error(w, "Not authorized", http.StatusUnauthorized)
+			writeError(w, r, http.StatusUnauthorized, "Not authorized", nil)
 			return
 		}
 
@@ -178,83 +169,49 @@ func setSecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func (h *Handler) HelloWorld(w http.ResponseWriter, r *http.Request) {
-	if _, err := w.Write([]byte("Hello, world!")); err != nil {
-		requestLogger(r).WithError(err).Warnf("Failed to write response")
+type startRequest struct {
+	ChannelID string `json:"channel_id"`
+	Topic     string `json:"topic"`
+}
+
+type startResponse struct {
+	MeetingURL string `json:"meeting_url"`
+}
+
+func (h *Handler) handleStart(w http.ResponseWriter, r *http.Request) {
+	var body startRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, r, http.StatusBadRequest, "Request body must be valid JSON", nil)
+		return
 	}
-}
-
-type statusBody struct {
-	Status string `json:"status"`
-}
-
-// channelIDFromPath rejects malformed IDs before they reach a permission check, the store or a log.
-func channelIDFromPath(w http.ResponseWriter, r *http.Request) (string, bool) {
-	channelID := mux.Vars(r)["channel_id"]
-	if !model.IsValidId(channelID) {
+	if !model.IsValidId(body.ChannelID) {
 		writeError(w, r, http.StatusBadRequest, "Invalid channel ID", nil)
-		return "", false
-	}
-	return channelID, true
-}
-
-func (h *Handler) handleGetStatus(w http.ResponseWriter, r *http.Request) {
-	channelID, ok := channelIDFromPath(w, r)
-	if !ok {
 		return
 	}
 
-	status, err := h.statuses.Get(r.Header.Get("Mattermost-User-ID"), channelID)
+	meetingURL, err := h.meetings.Start(pluginContext(r), r.URL.Path, r.Header.Get("Mattermost-User-ID"), body.ChannelID, body.Topic)
 	if err != nil {
-		writeStatusError(w, r, err, "Failed to load the channel status")
+		writeMeetingError(w, r, err, "Failed to start a Google Meet call")
 		return
 	}
 
-	writeJSON(w, r, http.StatusOK, statusBody{Status: status})
+	writeJSON(w, r, http.StatusOK, startResponse{MeetingURL: meetingURL})
 }
 
-func (h *Handler) handleSetStatus(w http.ResponseWriter, r *http.Request) {
-	channelID, ok := channelIDFromPath(w, r)
-	if !ok {
-		return
-	}
-
-	var body statusBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Status == "" {
-		writeError(w, r, http.StatusBadRequest, "Request body must include a status", nil)
-		return
-	}
-
-	if err := h.statuses.Set(pluginContext(r), r.URL.Path, r.Header.Get("Mattermost-User-ID"), channelID, body.Status); err != nil {
-		writeStatusError(w, r, err, "Failed to update the channel status")
-		return
-	}
-
-	writeJSON(w, r, http.StatusOK, body)
-}
-
-func (h *Handler) handleClearStatus(w http.ResponseWriter, r *http.Request) {
-	channelID, ok := channelIDFromPath(w, r)
-	if !ok {
-		return
-	}
-
-	if err := h.statuses.Set(pluginContext(r), r.URL.Path, r.Header.Get("Mattermost-User-ID"), channelID, ""); err != nil {
-		writeStatusError(w, r, err, "Failed to clear the channel status")
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// writeStatusError turns channelstatus errors into responses. Unexpected errors are logged
-// and replaced with failure, since they can hold internal details.
-func writeStatusError(w http.ResponseWriter, r *http.Request, err error, failure string) {
+// writeMeetingError turns meeting errors into responses. Unexpected errors are logged and
+// replaced with a generic message, since they can hold internal details.
+func writeMeetingError(w http.ResponseWriter, r *http.Request, err error, failure string) {
 	switch {
-	case errors.Is(err, channelstatus.ErrForbidden):
-		writeError(w, r, http.StatusForbidden, "You don't have permission to do that in this channel", nil)
-	case errors.Is(err, channelstatus.ErrInvalidStatus):
-		writeError(w, r, http.StatusBadRequest, "Unknown status", nil)
+	case errors.Is(err, meeting.ErrInvalidChannel):
+		writeError(w, r, http.StatusBadRequest, "Invalid channel ID", nil)
+	case errors.Is(err, meeting.ErrForbidden):
+		writeError(w, r, http.StatusForbidden, "You don't have permission to post in this channel", nil)
+	case errors.Is(err, meeting.ErrChannelNotFound):
+		writeError(w, r, http.StatusNotFound, "Channel not found", nil)
+	case errors.Is(err, meeting.ErrNoRoom):
+		writeError(w, r, http.StatusBadRequest, "No Google Meet room is configured for this channel", nil)
+	case errors.Is(err, meeting.ErrTopicTooLong):
+		writeError(w, r, http.StatusBadRequest, fmt.Sprintf("Topic is too long (maximum %d characters)", meeting.MaxTopicRunes), nil)
 	default:
 		writeError(w, r, http.StatusInternalServerError, failure, err)
 	}
@@ -264,24 +221,6 @@ func writeStatusError(w http.ResponseWriter, r *http.Request, err error, failure
 func pluginContext(r *http.Request) *plugin.Context {
 	c, _ := r.Context().Value(pluginContextKey{}).(*plugin.Context)
 	return c
-}
-
-// webhookAuthHeader carries the secret generated in the plugin settings. Prefer a header
-// over a query parameter: URLs end up in proxy and browser logs.
-const webhookAuthHeader = "X-Webhook-Secret"
-
-func (h *Handler) handleWebhook(w http.ResponseWriter, r *http.Request) {
-	secret := h.webhookSecret()
-	provided := r.Header.Get(webhookAuthHeader)
-
-	// ConstantTimeCompare keeps response timing from revealing how much of the secret matched.
-	if secret == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(secret)) != 1 {
-		writeError(w, r, http.StatusUnauthorized, "Invalid webhook secret", nil)
-		return
-	}
-
-	// Handle the payload here. limitRequestBody already caps how much of r.Body can be read.
-	w.WriteHeader(http.StatusNoContent)
 }
 
 type errorResponse struct {

@@ -3,18 +3,15 @@ package main
 import (
 	"net/http"
 	"sync"
-	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/pluginapi"
-	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
-	"github.com/pkg/errors"
 
-	"github.com/mattermost/mattermost-plugin-starter-template/server/api"
-	"github.com/mattermost/mattermost-plugin-starter-template/server/channelstatus"
-	"github.com/mattermost/mattermost-plugin-starter-template/server/command"
-	"github.com/mattermost/mattermost-plugin-starter-template/server/store/kvstore"
+	"github.com/devgears-pro/mattermost-plugin-google-meet/server/api"
+	"github.com/devgears-pro/mattermost-plugin-google-meet/server/command"
+	"github.com/devgears-pro/mattermost-plugin-google-meet/server/meeting"
+	"github.com/devgears-pro/mattermost-plugin-google-meet/server/store/kvstore"
 )
 
 // Plugin implements the interface expected by the Mattermost server to communicate between the server and plugin processes.
@@ -24,8 +21,8 @@ type Plugin struct {
 	// kvstore is the client used to read/write KV records for this plugin.
 	kvstore kvstore.KVStore
 
-	// statuses reads and changes channel statuses for the slash command and the HTTP API.
-	statuses *channelstatus.Service
+	// meetings resolves and changes Google Meet rooms and posts meeting links.
+	meetings *meeting.Service
 
 	// client is the Mattermost server API client.
 	client *pluginapi.Client
@@ -35,8 +32,6 @@ type Plugin struct {
 
 	// httpHandler serves the routes in server/api.
 	httpHandler *api.Handler
-
-	backgroundJob *cluster.Job
 
 	// configurationLock synchronizes access to the configuration.
 	configurationLock sync.RWMutex
@@ -51,38 +46,18 @@ func (p *Plugin) OnActivate() error {
 	p.client = pluginapi.NewClient(p.API, p.Driver)
 
 	p.kvstore = kvstore.NewKVStore(p.client)
-	p.statuses = channelstatus.NewService(p.API, p.client, p.kvstore)
+	p.meetings = meeting.NewService(p.API, p.client, p.kvstore, func() string {
+		return p.getConfiguration().MeetURL
+	})
 
-	commandClient, err := command.NewCommandHandler(p.client, p.statuses)
+	commandClient, err := command.NewCommandHandler(p.API, p.client, p.meetings)
 	if err != nil {
 		return err
 	}
 	p.commandClient = commandClient
 
-	p.httpHandler = api.NewHandler(p.API, p.statuses, func() string { return p.getConfiguration().WebhookSecret })
+	p.httpHandler = api.NewHandler(p.API, p.meetings)
 
-	job, err := cluster.Schedule(
-		p.API,
-		"BackgroundJob",
-		cluster.MakeWaitForRoundedInterval(1*time.Hour),
-		p.runJob,
-	)
-	if err != nil {
-		return errors.Wrap(err, "failed to schedule background job")
-	}
-
-	p.backgroundJob = job
-
-	return nil
-}
-
-// OnDeactivate is invoked when the plugin is deactivated.
-func (p *Plugin) OnDeactivate() error {
-	if p.backgroundJob != nil {
-		if err := p.backgroundJob.Close(); err != nil {
-			p.API.LogError("Failed to close background job", "err", err)
-		}
-	}
 	return nil
 }
 

@@ -6,3 +6,9 @@ import '@testing-library/jest-dom';
 // jsdom doesn't support pseudo-element styles and logs an error whenever user-event asks for one.
 const getComputedStyle = window.getComputedStyle.bind(window);
 window.getComputedStyle = (element: Element) => getComputedStyle(element);
+
+// index.tsx registers the plugin with the host when imported; tests import it directly.
+Object.defineProperty(window, 'registerPlugin', {
+    value: jest.fn(),
+    writable: true,
+});

@@ -3,8 +3,11 @@
 
 import manifest from 'manifest';
 
-test('Plugin manifest, id and version are defined', () => {
+test('Plugin manifest has the Google Meet identity and server requirements', () => {
     expect(manifest).toBeDefined();
-    expect(manifest.id).toBeDefined();
+    expect(manifest.id).toBe('pro.devgears.google-meet');
+    expect(manifest.name).toBe('Google Meet');
+    expect(manifest.min_server_version).toBe('11.7.0');
+    expect(manifest.icon_path).toBe('assets/icon.svg');
     expect(manifest.version).toBeDefined();
 });

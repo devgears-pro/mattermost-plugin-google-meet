@@ -1,10 +1,10 @@
 {
-    "id": "com.mattermost.plugin-starter-template",
-    "name": "Plugin Starter Template",
-    "description": "This plugin serves as a starting point for writing a Mattermost plugin.",
-    "homepage_url": "https://github.com/mattermost/mattermost-plugin-starter-template",
-    "support_url": "https://github.com/mattermost/mattermost-plugin-starter-template/issues",
-    "icon_path": "assets/starter-template-icon.svg",
+    "id": "pro.devgears.google-meet",
+    "name": "Google Meet",
+    "description": "Start a Google Meet call in any channel with one click.",
+    "homepage_url": "https://github.com/devgears-pro/mattermost-plugin-google-meet",
+    "support_url": "https://github.com/devgears-pro/mattermost-plugin-google-meet/issues",
+    "icon_path": "assets/icon.svg",
     "min_server_version": "11.7.0",
     "server": {
         "executables": {
@@ -19,18 +19,17 @@
         "bundle_path": "webapp/dist/main.js"
     },
     "settings_schema": {
-        "header": "",
-        "footer": "",
+        "header": "Configure the default Google Meet room. Channels without a room override use this room.",
+        "footer": "Users can override the room for a channel with `/meet room set <url>`.",
         "settings": [
             {
-                "key": "WebhookSecret",
-                "display_name": "Webhook Secret:",
-                "type": "generated",
-                "help_text": "External services must send this value in the X-Webhook-Secret header when calling the plugin's /webhook endpoint.",
-                "regenerate_help_text": "Regenerating the secret stops existing webhook integrations from working until they're updated.",
-                "placeholder": "",
+                "key": "MeetURL",
+                "display_name": "Google Meet Room URL:",
+                "type": "text",
+                "help_text": "The default Google Meet room URL, for example https://meet.google.com/xxx-xxxx-xxx. Must be an https://meet.google.com/ URL.",
+                "placeholder": "https://meet.google.com/xxx-xxxx-xxx",
                 "default": null,
-                "secret": true
+                "secret": false
             }
         ]
     }

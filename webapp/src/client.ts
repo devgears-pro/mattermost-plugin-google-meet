@@ -30,17 +30,14 @@ async function doFetch<T>(path: string, options: Options = {}): Promise<T> {
     return body as T;
 }
 
-const statusPath = (channelId: string) => `/channels/${encodeURIComponent(channelId)}/status`;
-
-export async function fetchChannelStatus(channelId: string): Promise<string> {
-    const {status} = await doFetch<{status: string}>(statusPath(channelId));
-    return status;
-}
-
-export async function setChannelStatus(channelId: string, status: string): Promise<void> {
-    await doFetch(statusPath(channelId), {method: 'put', body: JSON.stringify({status})});
-}
-
-export async function clearChannelStatus(channelId: string): Promise<void> {
-    await doFetch(statusPath(channelId), {method: 'delete'});
+export async function startMeeting(channelId: string, topic?: string): Promise<string> {
+    const body: {channel_id: string; topic?: string} = {channel_id: channelId};
+    if (topic) {
+        body.topic = topic;
+    }
+    const {meeting_url: meetingURL} = await doFetch<{meeting_url: string}>('/start', {
+        method: 'post',
+        body: JSON.stringify(body),
+    });
+    return meetingURL;
 }

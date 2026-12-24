@@ -5,26 +5,58 @@
 // copy. Never import '@mattermost/compass-ui/styles/standalone' here: it overrides the user's theme.
 import '@mattermost/compass-ui/styles';
 
-import {reducer, statusesReset, statusReceived} from 'channel_status/state';
-import {setSiteURL} from 'client';
+import {setSiteURL, startMeeting} from 'client';
 import manifest from 'manifest';
-import {FormattedMessage} from 'react-intl';
+import {FormattedMessage, createIntl, createIntlCache} from 'react-intl';
 import type {Store} from 'redux';
 
-import FlagOutlineIcon from '@mattermost/compass-icons/components/flag-outline';
 import type {Channel} from '@mattermost/types/channels';
 import type {GlobalState} from '@mattermost/types/store';
 
+import {getCurrentChannelId} from 'mattermost-redux/selectors/entities/channels';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
 
-import ChannelStatusSidebar from 'components/channel_status_sidebar/channel_status_sidebar';
-import ChannelStatusTag from 'components/channel_status_tag/channel_status_tag';
+import GoogleMeetIcon from 'components/google_meet_icon';
 
 import type {PluginRegistry} from 'types/mattermost-webapp';
 
 import en from '../i18n/en.json';
 
 const translations: Record<string, Record<string, string>> = {en};
+const intlCache = createIntlCache();
+
+function fallbackError(): string {
+    return createIntl({locale: 'en', messages: translations.en}, intlCache).formatMessage({
+        id: 'google_meet.start_error',
+        defaultMessage: 'Couldn’t start the Google Meet call. Please try again.',
+    });
+}
+
+// Mattermost 11.7 doesn't expose a toast API to plugins, so an alert is the simplest
+// cross-channel way to tell the user a meeting couldn't be started.
+function showError(message: string) {
+    // eslint-disable-next-line no-alert
+    window.alert(message);
+}
+
+async function startMeetingInChannel(channelId: string) {
+    if (!channelId) {
+        showError(fallbackError());
+        return;
+    }
+
+    try {
+        const meetingURL = await startMeeting(channelId);
+        if (!meetingURL.startsWith('https://meet.google.com/')) {
+            showError(fallbackError());
+            return;
+        }
+        window.open(meetingURL, '_blank', 'noopener,noreferrer');
+    } catch (error) {
+        const message = error instanceof Error && error.message && !(error instanceof TypeError) ? error.message : fallbackError();
+        showError(message);
+    }
+}
 
 export default class Plugin {
     public async initialize(registry: PluginRegistry, store: Store<GlobalState>) {
@@ -34,38 +66,22 @@ export default class Plugin {
         // Strings fall back to their defaultMessage for locales without a file.
         registry.registerTranslations((locale) => translations[locale] ?? {});
 
-        registry.registerReducer(reducer);
-
-        // The server sends this to the channel's members whenever its status changes.
-        registry.registerWebSocketEventHandler<{channel_id: string; status: string}>(
-            `custom_${manifest.id}_status_updated`,
-            (msg) => store.dispatch(statusReceived(msg.data.channel_id, msg.data.status)),
-        );
-
-        // Events sent while disconnected are lost, so drop what's cached and let components refetch.
-        registry.registerReconnectHandler(() => store.dispatch(statusesReset()));
-
         const title = (
             <FormattedMessage
-                id='channel_status.title'
-                defaultMessage='Channel status'
+                id='google_meet.title'
+                defaultMessage='Google Meet'
             />
         );
-        const {showRHSPlugin, toggleRHSPlugin} = registry.registerRightHandSidebarComponent(ChannelStatusSidebar, title);
 
         registry.registerChannelHeaderButtonAction(
-            <FlagOutlineIcon size={18}/>,
-            () => store.dispatch(toggleRHSPlugin),
+            <GoogleMeetIcon/>,
+            async (channel?: Channel) => {
+                const channelId = channel?.id ?? getCurrentChannelId(store.getState());
+                await startMeetingInChannel(channelId);
+            },
             title,
             title,
         );
-
-        registry.registerChannelHeaderIcon(({channel}: {channel: Channel}) => (
-            <ChannelStatusTag
-                channel={channel}
-                onOpen={() => store.dispatch(showRHSPlugin)}
-            />
-        ));
     }
 }
 

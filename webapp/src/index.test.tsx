@@ -1,0 +1,139 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import {render, screen} from '@testing-library/react';
+import {setSiteURL, startMeeting} from 'client';
+import type {ReactElement} from 'react';
+import {IntlProvider} from 'react-intl';
+import {legacy_createStore as createStore} from 'redux';
+import type {Store} from 'redux';
+
+import type {Channel} from '@mattermost/types/channels';
+import type {GlobalState} from '@mattermost/types/store';
+
+import type {PluginRegistry} from 'types/mattermost-webapp';
+
+import Plugin from './index';
+
+jest.mock('@mattermost/compass-ui/styles', () => ({}));
+
+jest.mock('client', () => ({
+    setSiteURL: jest.fn(),
+    startMeeting: jest.fn(),
+}));
+
+const mockSetSiteURL = jest.mocked(setSiteURL);
+const mockStartMeeting = jest.mocked(startMeeting);
+
+type HeaderButtonAction = (channel?: Channel) => Promise<void> | void;
+
+type HeaderButtonRegistration = {
+    icon: ReactElement;
+    action: HeaderButtonAction;
+    dropdownText: ReactElement<{id: string; defaultMessage: string}>;
+    tooltipText: ReactElement<{id: string; defaultMessage: string}>;
+};
+
+function newTestContext() {
+    const registrations: HeaderButtonRegistration[] = [];
+    const registerTranslations = jest.fn();
+    const registry = {
+        registerTranslations,
+        registerChannelHeaderButtonAction: jest.fn((
+            icon: ReactElement,
+            action: HeaderButtonAction,
+            dropdownText: HeaderButtonRegistration['dropdownText'],
+            tooltipText: HeaderButtonRegistration['tooltipText'],
+        ) => {
+            registrations.push({icon, action, dropdownText, tooltipText});
+            return 'button-id';
+        }),
+    } as unknown as PluginRegistry;
+
+    const state = {
+        entities: {
+            general: {config: {SiteURL: 'http://localhost:8065'}},
+            channels: {currentChannelId: 'channel-id'},
+        },
+    } as unknown as GlobalState;
+    const store = createStore(() => state) as unknown as Store<GlobalState>;
+
+    return {registry, store, registrations, registerTranslations};
+}
+
+beforeEach(() => {
+    mockSetSiteURL.mockReset();
+    mockStartMeeting.mockReset();
+});
+
+afterEach(() => {
+    jest.restoreAllMocks();
+});
+
+test('registers the channel header button with the Google Meet icon and tooltip', async () => {
+    const {registry, store, registrations, registerTranslations} = newTestContext();
+
+    await new Plugin().initialize(registry, store);
+
+    expect(mockSetSiteURL).toHaveBeenCalledWith('http://localhost:8065');
+    expect(registerTranslations).toHaveBeenCalledWith(expect.any(Function));
+    expect(registrations).toHaveLength(1);
+
+    const {icon, dropdownText, tooltipText} = registrations[0];
+    expect(dropdownText.props).toMatchObject({id: 'google_meet.title', defaultMessage: 'Google Meet'});
+    expect(tooltipText.props).toMatchObject({id: 'google_meet.title', defaultMessage: 'Google Meet'});
+
+    render(<IntlProvider locale='en'>{icon}</IntlProvider>);
+    expect(screen.getByRole('img', {name: 'Google Meet'})).toBeVisible();
+});
+
+test('starts a meeting for the channel and opens the return URL in a new tab', async () => {
+    const {registry, store, registrations} = newTestContext();
+    await new Plugin().initialize(registry, store);
+    mockStartMeeting.mockResolvedValue('https://meet.google.com/abc-defg-hij');
+    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
+
+    await registrations[0].action({id: 'channel-id'} as Channel);
+
+    expect(mockStartMeeting).toHaveBeenCalledWith('channel-id');
+    expect(openSpy).toHaveBeenCalledWith('https://meet.google.com/abc-defg-hij', '_blank', 'noopener,noreferrer');
+    expect(alertSpy).not.toHaveBeenCalled();
+});
+
+test('uses the current channel when no channel is passed', async () => {
+    const {registry, store, registrations} = newTestContext();
+    await new Plugin().initialize(registry, store);
+    mockStartMeeting.mockResolvedValue('https://meet.google.com/abc-defg-hij');
+    jest.spyOn(window, 'open').mockImplementation(() => null);
+
+    await registrations[0].action();
+
+    expect(mockStartMeeting).toHaveBeenCalledWith('channel-id');
+});
+
+test('shows the server error when starting a meeting fails', async () => {
+    const {registry, store, registrations} = newTestContext();
+    await new Plugin().initialize(registry, store);
+    mockStartMeeting.mockRejectedValue(new Error('No Google Meet room is configured for this channel'));
+    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
+
+    await registrations[0].action({id: 'channel-id'} as Channel);
+
+    expect(alertSpy).toHaveBeenCalledWith('No Google Meet room is configured for this channel');
+    expect(openSpy).not.toHaveBeenCalled();
+});
+
+test('shows a generic error when the request cannot be sent', async () => {
+    const {registry, store, registrations} = newTestContext();
+    await new Plugin().initialize(registry, store);
+    mockStartMeeting.mockRejectedValue(new TypeError('Failed to fetch'));
+    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
+
+    await registrations[0].action({id: 'channel-id'} as Channel);
+
+    expect(alertSpy).toHaveBeenCalledWith('Couldn’t start the Google Meet call. Please try again.');
+    expect(openSpy).not.toHaveBeenCalled();
+});

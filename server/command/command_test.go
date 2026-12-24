@@ -229,11 +229,15 @@ func TestMeetRoomSet(t *testing.T) {
 		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
 		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
 		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionManageChannelRoles).Return(true)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
+			ChannelId: testChannelID,
+			UserId:    testUserID,
+			Roles:     model.ChannelUserRoleId + " " + model.ChannelAdminRoleId,
+		}, nil)
 		store.EXPECT().SetChannelRoom(testChannelID, overrideURL).Return(nil)
 		api.On("LogAuditRec", mock.Anything).Once()
 
-		text := executeEphemeral(t, handler, "/meet room set "+strings.ToUpper("https://meet.google.com")+"/xxx-yyyy-zzz")
+		text := executeEphemeral(t, handler, "/meet room set https://MEET.GOOGLE.COM/xxx-yyyy-zzz")
 
 		assert.Contains(t, text, overrideURL)
 	})
@@ -243,6 +247,15 @@ func TestMeetRoomSet(t *testing.T) {
 		api.On("LogAuditRec", mock.Anything).Once()
 
 		text := executeEphemeral(t, handler, "/meet room set https://example.com/xxx-yyyy-zzz")
+
+		assert.Contains(t, text, "Invalid Google Meet URL")
+	})
+
+	t.Run("rejects a URL with a U+FEFF Markdown payload", func(t *testing.T) {
+		handler, api, _ := newTestCommandHandler(t, defaultRoom)
+		api.On("LogAuditRec", mock.Anything).Once()
+
+		text := executeEphemeral(t, handler, "/meet room set https://meet.google.com/abc-defg-hij?x=\uFEFF[click](https://evil.example)")
 
 		assert.Contains(t, text, "Invalid Google Meet URL")
 	})
@@ -260,7 +273,11 @@ func TestMeetRoomSet(t *testing.T) {
 		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
 		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
 		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypePrivate}, nil)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionManageChannelRoles).Return(false)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
+			ChannelId: testChannelID,
+			UserId:    testUserID,
+			Roles:     model.ChannelUserRoleId,
+		}, nil)
 		api.On("LogAuditRec", mock.Anything).Once()
 
 		text := executeEphemeral(t, handler, "/meet room set "+overrideURL)
@@ -299,7 +316,11 @@ func TestMeetRoomClear(t *testing.T) {
 		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
 		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
 		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionManageChannelRoles).Return(false)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
+			ChannelId: testChannelID,
+			UserId:    testUserID,
+			Roles:     model.ChannelUserRoleId,
+		}, nil)
 		api.On("LogAuditRec", mock.Anything).Once()
 
 		text := executeEphemeral(t, handler, "/meet room clear")

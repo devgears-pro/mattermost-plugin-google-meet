@@ -1,5 +1,6 @@
 GO ?= $(shell command -v go 2> /dev/null)
 BUN ?= bun
+PYTHON ?= python3
 CURL ?= $(shell command -v curl 2> /dev/null)
 MM_DEBUG ?=
 GOPATH ?= $(shell go env GOPATH)
@@ -223,9 +224,7 @@ ifneq ($(HAS_WEBAPP),)
 	cp -r webapp/dist dist/$(PLUGIN_ID)/webapp/
 endif
 ifeq ($(shell uname),Darwin)
-	cd dist && tar --disable-copyfile -cvzf $(BUNDLE_NAME) $(PLUGIN_ID)
-else
-	cd dist && tar -cvzf $(BUNDLE_NAME) $(PLUGIN_ID)
+	$(PYTHON) build/reproducible-tar.py dist $(PLUGIN_ID) dist/$(BUNDLE_NAME)
 endif
 
 	@echo plugin built at: dist/$(BUNDLE_NAME)
@@ -241,11 +240,11 @@ deploy: dist
 
 ## Builds and installs the plugin to a server, updating the webapp automatically when changed.
 .PHONY: watch
-watch: check-bun apply server bundle
+watch: check-bun apply webapp/node_modules server bundle
 ifeq ($(MM_DEBUG),)
-	cd webapp && $(NPM) run build:watch
+	cd webapp && $(BUN) run build:watch
 else
-	cd webapp && $(NPM) run debug:watch
+	cd webapp && $(BUN) run debug:watch
 endif
 
 ## Installs a previous built plugin with updated webpack assets to a server.
@@ -293,27 +292,27 @@ detach: setup-attach
 		kill -9 $$DELVE_PID ; \
 	fi
 
-## Runs any lints and unit tests defined for the server and webapp, if they exist.
-## The bundle is built first because integration tests deploy it to a Mattermost
-## container. That image is published for linux/amd64 only — an arm64 host runs it
-## emulated — so that is the single binary the server will ever look for.
+## Runs release script tests without modifying the built plugin bundle.
+.PHONY: test-scripts
+test-scripts:
+	./build/next-version_test.sh
+
+## Runs server, build-tool and webapp unit tests without touching dist/.
+## Explicit package paths keep Go from scanning webapp/node_modules.
 .PHONY: test
-test: check-bun install-go-tools
-	$(MAKE) dist MM_SERVICESETTINGS_ENABLEDEVELOPER=true DEFAULT_GOOS=linux DEFAULT_GOARCH=amd64
+test: check-bun install-go-tools test-scripts
 ifneq ($(HAS_SERVER),)
-	$(GOBIN)/gotestsum -- -v ./...
+	$(GOBIN)/gotestsum -- -v ./server/... ./build/...
 endif
 ifneq ($(HAS_WEBAPP),)
 	cd webapp && $(BUN) run test;
 endif
 
-## Runs any lints and unit tests defined for the server and webapp, if they exist, optimized
-## for a CI environment.
+## Runs the same unit tests with CI-friendly test output without touching dist/.
 .PHONY: test-ci
-test-ci: check-bun install-go-tools
-	$(MAKE) dist MM_SERVICESETTINGS_ENABLEDEVELOPER=true DEFAULT_GOOS=linux DEFAULT_GOARCH=amd64
+test-ci: check-bun install-go-tools test-scripts
 ifneq ($(HAS_SERVER),)
-	$(GOBIN)/gotestsum --format standard-verbose --junitfile report.xml -- ./...
+	$(GOBIN)/gotestsum --format standard-verbose --junitfile report.xml -- ./server/... ./build/...
 endif
 ifneq ($(HAS_WEBAPP),)
 	cd webapp && $(BUN) run test-ci;
@@ -329,7 +328,7 @@ endif
 
 ## Measures Go statement coverage, prints the report and enforces the threshold.
 .PHONY: server-coverage
-server-coverage: apply install-go-tools
+server-coverage: apply install-go-tools test-scripts
 ifneq ($(HAS_SERVER),)
 	$(GO) test $(GO_TEST_FLAGS) -covermode=atomic -coverprofile=server/coverage.out ./server/ ./server/api ./server/command ./server/meeting ./server/store/kvstore
 	$(GO) tool cover -func=server/coverage.out

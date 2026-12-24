@@ -1,4 +1,5 @@
 {
   "google_meet.start_error": "Couldn’t start the Google Meet call. Please try again.",
-  "google_meet.title": "Google Meet"
+  "google_meet.title": "Google Meet",
+  "google_meet.popup_blocked": "The Google Meet link was posted, but the browser blocked the new tab. Open it from the channel."
 }

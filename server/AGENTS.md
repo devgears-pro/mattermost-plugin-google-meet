@@ -24,7 +24,7 @@ On `/plugins/{id}/...` requests the server strips spoofed `Mattermost-User-ID` a
 - State changes write an audit record: `plugin.MakeAuditRecordWithContext` + `defer p.API.LogAuditRec`, then `Success()` (see `meeting.Service.SetRoom` and `Start`). Record denied attempts too, and only validated IDs, never content, credentials or config.
 - KV read-modify-write uses `SetAtomicWithRetries`; background jobs use `cluster.Schedule`. The plugin runs on every cluster node.
 - Inline hooks (`MessageWillBePosted`, `MessageWillBeUpdated`, `FileWillBeUploaded`) block the user's request: keep them fast. Goroutines you start need their own `recover`.
-- Before releasing: `go run golang.org/x/vuln/cmd/govulncheck@latest ./...`.
+- Before releasing: `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...`.
 
 ## Tests
 

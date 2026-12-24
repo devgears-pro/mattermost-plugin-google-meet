@@ -6,7 +6,7 @@ Google Meet for Mattermost: a Go server plugin (`server/`) and a React/TypeScrip
 
 ## Commands
 
-While iterating, run the narrow command; `make test` and `make check-style` reinstall Go tools first, and `make test` also rebuilds the bundle. The webapp tooling uses Bun `1.5.0`.
+While iterating, run the narrow command; `make test` and `make check-style` reinstall Go tools first and do not overwrite `dist/`. The webapp tooling uses Bun `1.5.0`.
 
 ```bash
 go test ./server/...                              # server unit tests
@@ -15,6 +15,7 @@ cd webapp && bun run test -- src/manifest.test.tsx # single webapp test
 go vet ./... && golangci-lint run ./...           # server lint
 cd webapp && bun run lint && bun run check-types
 make test-coverage                                # Go and webapp coverage thresholds
+make test-scripts                                 # release script tests
 make check                                        # full check before pushing
 make dist                                         # build the plugin bundle
 make mock                                         # regenerate mocks after changing command.Command or kvstore.KVStore

@@ -5,6 +5,7 @@
     "homepage_url": "https://github.com/devgears-pro/mattermost-plugin-google-meet",
     "support_url": "https://github.com/devgears-pro/mattermost-plugin-google-meet/issues",
     "icon_path": "assets/icon.svg",
+    "version": "0.1.1",
     "min_server_version": "11.7.0",
     "server": {
         "executables": {
@@ -26,7 +27,7 @@
                 "key": "MeetURL",
                 "display_name": "Google Meet Room URL:",
                 "type": "text",
-                "help_text": "The default Google Meet room URL, for example https://meet.google.com/xxx-xxxx-xxx. Must be an https://meet.google.com/ URL.",
+                "help_text": "The default Google Meet room URL, for example https://meet.google.com/xxx-xxxx-xxx. Must be a clean https://meet.google.com/ room link with a 3-4-3 meeting code.",
                 "placeholder": "https://meet.google.com/xxx-xxxx-xxx",
                 "default": null,
                 "secret": false

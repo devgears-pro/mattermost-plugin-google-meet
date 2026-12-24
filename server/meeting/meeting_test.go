@@ -54,7 +54,11 @@ func allowChannelAdmin(api *plugintest.API, channelType model.ChannelType) {
 	api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
 	api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
 	api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: channelType}, nil)
-	api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionManageChannelRoles).Return(true)
+	api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
+		ChannelId: testChannelID,
+		UserId:    testUserID,
+		Roles:     model.ChannelUserRoleId + " " + model.ChannelAdminRoleId,
+	}, nil)
 }
 
 func allowDirectParticipant(api *plugintest.API, channelType model.ChannelType) {
@@ -88,16 +92,12 @@ func TestValidateRoomURL(t *testing.T) {
 			input: "https://meet.google.com/abc-defg-hij",
 			want:  "https://meet.google.com/abc-defg-hij",
 		},
-		"accepts lookup links": {
-			input: "https://meet.google.com/lookup/abc123",
-			want:  "https://meet.google.com/lookup/abc123",
+		"accepts digits in the meeting code": {
+			input: "https://meet.google.com/abc-1234-xyz",
+			want:  "https://meet.google.com/abc-1234-xyz",
 		},
-		"accepts query parameters": {
-			input: "https://meet.google.com/abc-defg-hij?authuser=0",
-			want:  "https://meet.google.com/abc-defg-hij?authuser=0",
-		},
-		"trims and normalizes the host": {
-			input: " https://MEET.GOOGLE.COM/abc-defg-hij ",
+		"normalizes an uppercase host": {
+			input: "https://MEET.GOOGLE.COM/abc-defg-hij",
 			want:  "https://meet.google.com/abc-defg-hij",
 		},
 		"rejects empty": {
@@ -106,6 +106,38 @@ func TestValidateRoomURL(t *testing.T) {
 		},
 		"rejects http": {
 			input:   "http://meet.google.com/abc-defg-hij",
+			wantErr: true,
+		},
+		"rejects surrounding whitespace": {
+			input:   " https://meet.google.com/abc-defg-hij ",
+			wantErr: true,
+		},
+		"rejects embedded whitespace": {
+			input:   "https://meet.google.com/abc-defg hij",
+			wantErr: true,
+		},
+		"rejects a control character": {
+			input:   "https://meet.google.com/abc-defg-hij\x00",
+			wantErr: true,
+		},
+		"rejects a U+FEFF format character in a query payload": {
+			input:   "https://meet.google.com/abc-defg-hij?x=\uFEFF[click](https://evil.example)",
+			wantErr: true,
+		},
+		"rejects a trailing U+FEFF": {
+			input:   "https://meet.google.com/abc-defg-hij\uFEFF",
+			wantErr: true,
+		},
+		"rejects query parameters": {
+			input:   "https://meet.google.com/abc-defg-hij?authuser=0",
+			wantErr: true,
+		},
+		"rejects fragments": {
+			input:   "https://meet.google.com/abc-defg-hij#fragment",
+			wantErr: true,
+		},
+		"rejects lookup links": {
+			input:   "https://meet.google.com/lookup/abc123",
 			wantErr: true,
 		},
 		"rejects another host": {
@@ -128,6 +160,18 @@ func TestValidateRoomURL(t *testing.T) {
 			input:   "https://meet.google.com:8443/abc-defg-hij",
 			wantErr: true,
 		},
+		"rejects an encoded path": {
+			input:   "https://meet.google.com/abc%2Ddefg-hij",
+			wantErr: true,
+		},
+		"rejects uppercase meeting codes": {
+			input:   "https://meet.google.com/ABC-DEFG-HIJ",
+			wantErr: true,
+		},
+		"rejects malformed meeting codes": {
+			input:   "https://meet.google.com/abc-def-hij",
+			wantErr: true,
+		},
 		"rejects a missing path": {
 			input:   "https://meet.google.com",
 			wantErr: true,
@@ -136,8 +180,8 @@ func TestValidateRoomURL(t *testing.T) {
 			input:   "https://meet.google.com/",
 			wantErr: true,
 		},
-		"rejects spaces": {
-			input:   "https://meet.google.com/abc def",
+		"rejects extra path segments": {
+			input:   "https://meet.google.com/abc-defg-hij/extra",
 			wantErr: true,
 		},
 	} {
@@ -248,7 +292,7 @@ func TestSetRoom(t *testing.T) {
 			store.EXPECT().SetChannelRoom(testChannelID, overrideURL).Return(nil)
 			audit := captureAudit(api)
 
-			got, err := service.SetRoom(ctx, "/meet", testUserID, testChannelID, " "+strings.ToUpper("https://meet.google.com")+"/xxx-yyyy-zzz ")
+			got, err := service.SetRoom(ctx, "/meet", testUserID, testChannelID, "https://MEET.GOOGLE.COM/xxx-yyyy-zzz")
 
 			require.NoError(t, err)
 			assert.Equal(t, overrideURL, got)
@@ -283,7 +327,11 @@ func TestSetRoom(t *testing.T) {
 			api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
 			api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
 			api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: channelType}, nil)
-			api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionManageChannelRoles).Return(false)
+			api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
+				ChannelId: testChannelID,
+				UserId:    testUserID,
+				Roles:     model.ChannelUserRoleId,
+			}, nil)
 			audit := captureAudit(api)
 
 			_, err := service.SetRoom(ctx, "/meet", testUserID, testChannelID, overrideURL)
@@ -292,6 +340,24 @@ func TestSetRoom(t *testing.T) {
 			assert.Equal(t, model.AuditStatusFail, audit.Status)
 		})
 	}
+
+	t.Run("rejects a team admin without the channel_admin role", func(t *testing.T) {
+		service, api, _ := newTestService(t, defaultRoom)
+		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
+		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
+		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
+			ChannelId: testChannelID,
+			UserId:    testUserID,
+			Roles:     model.ChannelUserRoleId,
+		}, nil)
+		audit := captureAudit(api)
+
+		_, err := service.SetRoom(ctx, "/meet", testUserID, testChannelID, overrideURL)
+
+		assert.ErrorIs(t, err, ErrForbidden)
+		assert.Equal(t, model.AuditStatusFail, audit.Status)
+	})
 
 	for name, channelType := range map[string]model.ChannelType{
 		"direct message": model.ChannelTypeDirect,
@@ -391,7 +457,11 @@ func TestClearRoom(t *testing.T) {
 		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
 		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
 		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionManageChannelRoles).Return(false)
+		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
+			ChannelId: testChannelID,
+			UserId:    testUserID,
+			Roles:     model.ChannelUserRoleId,
+		}, nil)
 		audit := captureAudit(api)
 
 		err := service.ClearRoom(ctx, "/meet", testUserID, testChannelID)
@@ -525,4 +595,29 @@ func TestStart(t *testing.T) {
 		assert.ErrorContains(t, err, "failed to create post")
 		assert.Equal(t, model.AuditStatusFail, audit.Status)
 	})
+}
+
+func TestStartRejectsUnsafeStoredRoomURL(t *testing.T) {
+	const payload = "https://meet.google.com/abc-defg-hij?x=\uFEFF[click](https://evil.example)"
+	service, api, store := newTestService(t, defaultRoom)
+	allowPost(api)
+	store.EXPECT().GetChannelRoom(testChannelID).Return(payload, nil)
+	audit := captureAudit(api)
+
+	_, err := service.Start(&plugin.Context{}, "/meet", testUserID, testChannelID, "")
+
+	assert.ErrorIs(t, err, ErrInvalidRoomURL)
+	assert.Equal(t, model.AuditStatusFail, audit.Status)
+	api.AssertNotCalled(t, "CreatePost", mock.Anything)
+}
+
+func TestFormattedPostUsesCanonicalRoomURL(t *testing.T) {
+	roomURL, err := ValidateRoomURL("https://MEET.GOOGLE.COM/abc-defg-hij")
+	require.NoError(t, err)
+
+	post := formatPost(roomURL, "Weekly sync")
+
+	assert.Equal(t, "**Google Meet: Weekly sync**\nhttps://meet.google.com/abc-defg-hij", post)
+	assert.NotContains(t, post, "](")
+	assert.NotContains(t, post, "\uFEFF")
 }

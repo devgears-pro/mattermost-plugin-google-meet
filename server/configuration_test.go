@@ -17,17 +17,25 @@ func TestValidateConfiguration(t *testing.T) {
 			input: "https://meet.google.com/abc-defg-hij",
 			want:  "https://meet.google.com/abc-defg-hij",
 		},
-		"trims surrounding whitespace": {
-			input: "  https://meet.google.com/abc-defg-hij  ",
-			want:  "https://meet.google.com/abc-defg-hij",
+		"accepts digits in the meeting code": {
+			input: "https://meet.google.com/abc-1234-xyz",
+			want:  "https://meet.google.com/abc-1234-xyz",
 		},
 		"normalizes the host": {
 			input: "https://MEET.GOOGLE.COM/abc-defg-hij",
 			want:  "https://meet.google.com/abc-defg-hij",
 		},
-		"accepts query parameters": {
-			input: "https://meet.google.com/abc-defg-hij?authuser=0",
-			want:  "https://meet.google.com/abc-defg-hij?authuser=0",
+		"rejects surrounding whitespace": {
+			input:   "  https://meet.google.com/abc-defg-hij  ",
+			wantErr: true,
+		},
+		"rejects query parameters": {
+			input:   "https://meet.google.com/abc-defg-hij?authuser=0",
+			wantErr: true,
+		},
+		"rejects a U+FEFF payload": {
+			input:   "https://meet.google.com/abc-defg-hij?x=\uFEFF[click](https://evil.example)",
+			wantErr: true,
 		},
 		"rejects a missing URL": {
 			input:   "",

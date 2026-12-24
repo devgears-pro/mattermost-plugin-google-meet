@@ -21,20 +21,20 @@ cd ..
 
 ```bash
 make check-style          # ESLint, TypeScript, go vet, golangci-lint, manifest check
-go test ./server/...      # Go unit tests
-cd webapp && bun run test # Jest tests with coverage thresholds
-make test-coverage        # both coverage reports with 85% thresholds
+make test                 # Go, build-tool and webapp tests, without touching dist/
+make test-scripts         # release script tests
+make test-coverage        # explicit Go + webapp coverage reports and thresholds
 make check                # style checks + tests
-make dist                 # produces dist/pro.devgears.google-meet.tar.gz
+make dist                 # deterministic dist/pro.devgears.google-meet.tar.gz
 ```
 
-CI runs the same lint, typecheck, coverage, build, `govulncheck`, `bun audit --production` and CodeQL checks. Coverage thresholds are 85% globally for both Go and webapp tests.
+CI runs the same lint, typecheck, coverage, build, pinned `govulncheck@v1.11.0`, `bun audit --production`, CodeQL and OpenSSF Scorecard checks. Coverage thresholds are 85% globally for both Go and webapp tests.
 
 ## Code guidelines
 
 - Keep the server authoritative. Every route and slash command checks Mattermost permissions on the server; hiding UI is not a permission check.
-- Use the shared meeting service for room validation, resolution and permissions so the HTTP API and slash commands cannot drift.
-- State changes write Mattermost audit records and use POST/PUT/PATCH/DELETE, never GET.
+- Use the shared meeting service for room validation, resolution and permissions so the HTTP API and slash commands cannot drift. Room URLs must stay canonical `https://meet.google.com/<meeting-code>` links; reject whitespace, control/format characters and Markdown-capable query payloads.
+- State changes write Mattermost audit records (actor/session/IP/path metadata and validated IDs only, never room URLs, topics or content) and use POST/PUT/PATCH/DELETE, never GET.
 - Never log secrets, tokens, message content or room URLs; return generic messages for internal errors.
 - Keep webapp business logic out of React components. Typed API requests/responses live in `webapp/src/types/api.ts`, API calls in `webapp/src/client.ts`, and action logic in `webapp/src/meeting.ts`. Avoid `any` and unnecessary type casts.
 - All UI strings go through react-intl and `webapp/i18n/en.json`.

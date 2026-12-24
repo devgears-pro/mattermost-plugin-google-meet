@@ -157,7 +157,7 @@ jobs:
       - name: Run govulncheck
         run: |
           make apply
-          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
       - name: Audit webapp production dependencies
         working-directory: webapp

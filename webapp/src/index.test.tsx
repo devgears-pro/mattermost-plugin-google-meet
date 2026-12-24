@@ -34,6 +34,20 @@ type HeaderButtonRegistration = {
     tooltipText: ReactElement<{id: string; defaultMessage: string}>;
 };
 
+type FakePopup = {
+    close: jest.Mock;
+    opener: unknown;
+    location: {href: string};
+};
+
+function newPopup(): FakePopup {
+    return {
+        close: jest.fn(),
+        opener: {},
+        location: {href: ''},
+    };
+}
+
 function onlyRegistration(registrations: HeaderButtonRegistration[]): HeaderButtonRegistration {
     expect(registrations).toHaveLength(1);
     const registration = registrations[0];
@@ -93,6 +107,7 @@ test('registers the channel header button with the Google Meet icon and tooltip'
     }
     expect(getTranslations('en')).toMatchObject({
         'google_meet.start_error': 'Couldn’t start the Google Meet call. Please try again.',
+        'google_meet.popup_blocked': 'The Google Meet link was posted, but the browser blocked the new tab. Open it from the channel.',
         'google_meet.title': 'Google Meet',
     });
     expect(getTranslations('uk')).toEqual({});
@@ -106,17 +121,28 @@ test('registers the channel header button with the Google Meet icon and tooltip'
     expect(screen.getByRole('img', {name: 'Google Meet'})).toBeVisible();
 });
 
-test('starts a meeting for the channel and opens the return URL in a new tab', async () => {
+test('opens a popup synchronously and navigates it to the returned URL', async () => {
     const {registry, store, registrations} = newTestContext();
     await new Plugin().initialize(registry, store);
-    mockStartMeeting.mockResolvedValue('https://meet.google.com/abc-defg-hij');
-    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    let resolveStart: (value: string) => void = () => {};
+    mockStartMeeting.mockImplementation(() => new Promise<string>((resolve) => {
+        resolveStart = resolve;
+    }));
+    const popup = newPopup();
+    const openSpy = jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
     const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
 
-    await onlyRegistration(registrations).action({id: 'channel-id'} as Channel);
+    const result = onlyRegistration(registrations).action({id: 'channel-id'} as Channel);
 
     expect(mockStartMeeting).toHaveBeenCalledWith('channel-id');
-    expect(openSpy).toHaveBeenCalledWith('https://meet.google.com/abc-defg-hij', '_blank', 'noopener,noreferrer');
+    expect(openSpy).toHaveBeenCalledWith('about:blank', '_blank');
+
+    resolveStart('https://meet.google.com/abc-defg-hij');
+    await result;
+
+    expect(popup.opener).toBeNull();
+    expect(popup.location.href).toBe('https://meet.google.com/abc-defg-hij');
+    expect(popup.close).not.toHaveBeenCalled();
     expect(alertSpy).not.toHaveBeenCalled();
 });
 
@@ -124,35 +150,40 @@ test('uses the current channel when no channel is passed', async () => {
     const {registry, store, registrations} = newTestContext();
     await new Plugin().initialize(registry, store);
     mockStartMeeting.mockResolvedValue('https://meet.google.com/abc-defg-hij');
-    jest.spyOn(window, 'open').mockImplementation(() => null);
+    const popup = newPopup();
+    jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
 
     await onlyRegistration(registrations).action();
 
     expect(mockStartMeeting).toHaveBeenCalledWith('channel-id');
+    expect(popup.location.href).toBe('https://meet.google.com/abc-defg-hij');
 });
 
-test('shows the server error when starting a meeting fails', async () => {
+test('closes the popup and shows the server error when starting a meeting fails', async () => {
     const {registry, store, registrations} = newTestContext();
     await new Plugin().initialize(registry, store);
     mockStartMeeting.mockRejectedValue(new Error('No Google Meet room is configured for this channel'));
-    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    const popup = newPopup();
+    jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
     const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
 
     await onlyRegistration(registrations).action({id: 'channel-id'} as Channel);
 
     expect(alertSpy).toHaveBeenCalledWith('No Google Meet room is configured for this channel');
-    expect(openSpy).not.toHaveBeenCalled();
+    expect(popup.close).toHaveBeenCalled();
+    expect(popup.location.href).toBe('');
 });
 
-test('shows a generic error when the request cannot be sent', async () => {
+test('closes the popup and shows a generic error when the request cannot be sent', async () => {
     const {registry, store, registrations} = newTestContext();
     await new Plugin().initialize(registry, store);
     mockStartMeeting.mockRejectedValue(new TypeError('Failed to fetch'));
-    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+    const popup = newPopup();
+    jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
     const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
 
     await onlyRegistration(registrations).action({id: 'channel-id'} as Channel);
 
     expect(alertSpy).toHaveBeenCalledWith('Couldn’t start the Google Meet call. Please try again.');
-    expect(openSpy).not.toHaveBeenCalled();
+    expect(popup.close).toHaveBeenCalled();
 });

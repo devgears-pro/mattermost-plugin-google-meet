@@ -61,6 +61,19 @@ func (p *Plugin) OnActivate() error {
 	return nil
 }
 
+// ChannelWillBeArchived deletes a channel's Google Meet room override when the channel is
+// archived. Mattermost server has no channel-deleted hook; archiving is the closest cleanup
+// point. Cleanup failures are logged and never block archiving.
+func (p *Plugin) ChannelWillBeArchived(_ *plugin.Context, channel *model.Channel) string {
+	if channel == nil || !model.IsValidId(channel.Id) || p.kvstore == nil {
+		return ""
+	}
+	if err := p.kvstore.DeleteChannelRoom(channel.Id); err != nil {
+		p.API.LogError("Failed to delete Google Meet room for archived channel", "channel_id", channel.Id, "error", err.Error())
+	}
+	return ""
+}
+
 // ServeHTTP is invoked for requests to /plugins/{plugin_id}.
 func (p *Plugin) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http.Request) {
 	p.httpHandler.ServeHTTP(c, w, r)

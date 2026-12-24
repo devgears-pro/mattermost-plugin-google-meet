@@ -12,17 +12,32 @@ type MeetingMessages = Record<string, string>;
 const englishMessages: MeetingMessages = en;
 const intlCache = createIntlCache();
 
+export type MeetingPopup = {
+    close: () => void;
+    location: {
+        href: string;
+    };
+};
+
 export type MeetingActionDeps = {
     start: (channelId: string) => Promise<string>;
-    open: (url: string) => void;
+    openWindow: () => MeetingPopup | null;
     notify: (message: string) => void;
 };
 
+function formatMessage(id: string, defaultMessage: string): string {
+    return createIntl({locale: 'en', messages: englishMessages}, intlCache).formatMessage({id, defaultMessage});
+}
+
 export function formatFallbackError(): string {
-    return createIntl({locale: 'en', messages: englishMessages}, intlCache).formatMessage({
-        id: 'google_meet.start_error',
-        defaultMessage: 'Couldn’t start the Google Meet call. Please try again.',
-    });
+    return formatMessage('google_meet.start_error', 'Couldn’t start the Google Meet call. Please try again.');
+}
+
+export function formatPopupBlocked(): string {
+    return formatMessage(
+        'google_meet.popup_blocked',
+        'The Google Meet link was posted, but the browser blocked the new tab. Open it from the channel.',
+    );
 }
 
 function showError(message: string): void {
@@ -32,11 +47,17 @@ function showError(message: string): void {
     window.alert(message);
 }
 
+function openBlankWindow(): MeetingPopup | null {
+    const popup = window.open('about:blank', '_blank');
+    if (popup) {
+        popup.opener = null;
+    }
+    return popup;
+}
+
 const defaultDeps: MeetingActionDeps = {
     start: startMeeting,
-    open: (url) => {
-        window.open(url, '_blank', 'noopener,noreferrer');
-    },
+    openWindow: openBlankWindow,
     notify: showError,
 };
 
@@ -48,20 +69,29 @@ function errorMessage(error: unknown): string {
 }
 
 export async function startMeetingInChannel(channelId: string, deps: Partial<MeetingActionDeps> = {}): Promise<void> {
-    const {start, open, notify} = {...defaultDeps, ...deps};
+    const {start, openWindow, notify} = {...defaultDeps, ...deps};
     if (!channelId) {
         notify(formatFallbackError());
         return;
     }
 
+    // Open the tab synchronously while the click still has a user gesture, then navigate it
+    // once the server has created the post. On failure close the blank tab and report why.
+    const popup = openWindow();
     try {
         const meetingURL = await start(channelId);
         if (!meetingURL.startsWith(meetURLPrefix)) {
+            popup?.close();
             notify(formatFallbackError());
             return;
         }
-        open(meetingURL);
+        if (!popup) {
+            notify(formatPopupBlocked());
+            return;
+        }
+        popup.location.href = meetingURL;
     } catch (error) {
+        popup?.close();
         notify(errorMessage(error));
     }
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"reflect"
-	"strings"
 
 	"github.com/pkg/errors"
 
@@ -79,12 +78,11 @@ func validateConfiguration(c *configuration) error {
 		return errors.New("MeetURL is required and must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
 	}
 
-	trimmed := strings.TrimSpace(c.MeetURL)
-	if trimmed == "" {
+	if c.MeetURL == "" {
 		return errors.New("MeetURL is required and must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
 	}
 
-	normalized, err := meeting.ValidateRoomURL(trimmed)
+	normalized, err := meeting.ValidateRoomURL(c.MeetURL)
 	if err != nil {
 		return errors.Wrap(err, "MeetURL must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
 	}
@@ -93,15 +91,20 @@ func validateConfiguration(c *configuration) error {
 }
 
 // OnConfigurationChange is invoked when configuration changes may have been made.
+// Mattermost persists plugin settings even when this hook returns an error, so an invalid
+// setting is logged and ignored: the running plugin keeps its last valid configuration, and
+// after a restart the plugin starts without a default room until a valid URL is saved.
 func (p *Plugin) OnConfigurationChange() error {
 	configuration := new(configuration)
 
 	// Load the public configuration fields from the Mattermost server configuration.
 	if err := p.API.LoadPluginConfiguration(configuration); err != nil {
+		p.API.LogError("Failed to load Google Meet plugin configuration", "error", err.Error())
 		return errors.Wrap(err, "failed to load plugin configuration")
 	}
 
 	if err := validateConfiguration(configuration); err != nil {
+		p.API.LogError("Invalid Google Meet plugin configuration, keeping the previous settings", "error", err.Error())
 		return err
 	}
 

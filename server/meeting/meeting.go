@@ -6,7 +6,10 @@ package meeting
 import (
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -16,6 +19,8 @@ import (
 
 	"github.com/devgears-pro/mattermost-plugin-google-meet/server/store/kvstore"
 )
+
+var meetCodePattern = regexp.MustCompile(`^[a-z0-9]{3}-[a-z0-9]{4}-[a-z0-9]{3}$`)
 
 const (
 	meetHost            = "meet.google.com"
@@ -57,29 +62,37 @@ func NewService(api plugin.API, client *pluginapi.Client, store kvstore.KVStore,
 	return &Service{api: api, client: client, store: store, defaultRoom: defaultRoom}
 }
 
-// ValidateRoomURL accepts only https://meet.google.com/ URLs with a room path, and returns
-// the trimmed, normalized URL. Other hosts, schemes, ports and credentials are rejected so
-// the plugin can't be pointed at another service or send users to a lookalike host.
+// ValidateRoomURL accepts only clean https://meet.google.com/<meeting-code> URLs and returns
+// the canonical form. The meeting code has the 3-4-3 format, with lowercase letters or digits.
+// Whitespace, control characters, format characters such as U+FEFF, queries, fragments,
+// credentials, ports, extra paths and other hosts are rejected so stored room URLs can't
+// smuggle Markdown or point users at another service.
 func ValidateRoomURL(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || len(trimmed) > maxRoomURLLength || strings.ContainsAny(trimmed, " \t\r\n") {
+	if raw == "" || len(raw) > maxRoomURLLength || !strings.HasPrefix(raw, "https://") || strings.ContainsAny(raw, "?#") {
+		return "", ErrInvalidRoomURL
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) {
+			return "", ErrInvalidRoomURL
+		}
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Opaque != "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.RawPath != "" {
+		return "", ErrInvalidRoomURL
+	}
+	if parsed.Scheme != "https" || !strings.EqualFold(parsed.Host, meetHost) {
+		return "", ErrInvalidRoomURL
+	}
+	if !strings.HasPrefix(parsed.Path, "/") || strings.Count(parsed.Path, "/") != 1 {
 		return "", ErrInvalidRoomURL
 	}
 
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Opaque != "" || parsed.User != nil || parsed.Port() != "" {
+	code := strings.TrimPrefix(parsed.Path, "/")
+	if !meetCodePattern.MatchString(code) {
 		return "", ErrInvalidRoomURL
 	}
-	if parsed.Scheme != "https" || !strings.EqualFold(parsed.Hostname(), meetHost) {
-		return "", ErrInvalidRoomURL
-	}
-	if parsed.Path == "" || parsed.Path == "/" {
-		return "", ErrInvalidRoomURL
-	}
-
-	parsed.Scheme = "https"
-	parsed.Host = meetHost
-	return parsed.String(), nil
+	return "https://" + meetHost + "/" + code, nil
 }
 
 // Resolve returns the channel's override when present, otherwise the global default room.
@@ -88,7 +101,7 @@ func (s *Service) Resolve(channelID string) (Room, error) {
 	if err != nil {
 		return Room{}, err
 	}
-	if strings.TrimSpace(override) != "" {
+	if override != "" {
 		roomURL, validateErr := ValidateRoomURL(override)
 		if validateErr != nil {
 			return Room{}, errors.Wrap(validateErr, "stored channel room URL is invalid")
@@ -98,7 +111,7 @@ func (s *Service) Resolve(channelID string) (Room, error) {
 
 	var configured string
 	if s.defaultRoom != nil {
-		configured = strings.TrimSpace(s.defaultRoom())
+		configured = s.defaultRoom()
 	}
 	if configured == "" {
 		return Room{}, ErrNoRoom
@@ -221,9 +234,9 @@ func (s *Service) ClearRoom(c *plugin.Context, path, userID, channelID string) e
 	return nil
 }
 
-// checkCanManage allows system admins, channel admins in public and private channels, and
-// any participant in direct and group messages. Channel admins are the roles that can
-// manage channel roles; regular channel members don't have that permission.
+// checkCanManage allows system admins, channel admins (members with the channel_admin role)
+// in public and private channels, and any participant in direct and group messages. Team
+// admins do not get room management unless they are system admins or channel admins.
 func (s *Service) checkCanManage(userID, channelID string) error {
 	if s.client.User.HasPermissionTo(userID, model.PermissionManageSystem) {
 		return nil
@@ -242,15 +255,22 @@ func (s *Service) checkCanManage(userID, channelID string) error {
 
 	switch channel.Type {
 	case model.ChannelTypeOpen, model.ChannelTypePrivate:
-		if !s.client.User.HasPermissionToChannel(userID, channelID, model.PermissionManageChannelRoles) {
+		member, memberErr := s.client.Channel.GetMember(channelID, userID)
+		if memberErr != nil {
+			if errors.Is(memberErr, pluginapi.ErrNotFound) {
+				return ErrForbidden
+			}
+			return errors.Wrap(memberErr, "failed to get channel member")
+		}
+		if member == nil || !slices.Contains(strings.Fields(member.Roles), model.ChannelAdminRoleId) {
 			return ErrForbidden
 		}
 	case model.ChannelTypeDirect, model.ChannelTypeGroup:
-		if _, err := s.client.Channel.GetMember(channelID, userID); err != nil {
-			if errors.Is(err, pluginapi.ErrNotFound) {
+		if _, memberErr := s.client.Channel.GetMember(channelID, userID); memberErr != nil {
+			if errors.Is(memberErr, pluginapi.ErrNotFound) {
 				return ErrForbidden
 			}
-			return errors.Wrap(err, "failed to get channel member")
+			return errors.Wrap(memberErr, "failed to get channel member")
 		}
 	default:
 		return ErrForbidden

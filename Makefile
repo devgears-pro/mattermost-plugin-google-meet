@@ -316,7 +316,7 @@ ifneq ($(HAS_SERVER),)
 	$(GOBIN)/gotestsum --format standard-verbose --junitfile report.xml -- ./...
 endif
 ifneq ($(HAS_WEBAPP),)
-	cd webapp && $(BUN) run test:ci;
+	cd webapp && $(BUN) run test-ci;
 endif
 
 ## Creates a coverage report for the server code.

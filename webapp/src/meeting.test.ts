@@ -2,7 +2,13 @@
 // See LICENSE.txt for license information.
 
 import {startMeeting} from 'client';
-import {formatFallbackError, formatPopupBlocked, meetURLPrefix, startMeetingInChannel} from 'meeting';
+import {
+    formatFallbackError,
+    formatPopupBlocked,
+    isMeetURL,
+    meetURLPattern,
+    startMeetingInChannel,
+} from 'meeting';
 
 jest.mock('client', () => ({
     startMeeting: jest.fn(),
@@ -67,32 +73,54 @@ test('shows a fallback error when no channel ID is available', async () => {
     expect(openWindow).not.toHaveBeenCalled();
 });
 
-test('closes the popup and rejects URLs that are not Google Meet links', async () => {
-    const popup = newPopup();
+test('tells the user when the browser blocks the popup', async () => {
+    const start = jest.fn().mockResolvedValue(meetingURL);
     const notify = jest.fn();
 
     await startMeetingInChannel('channel-id', {
-        start: jest.fn().mockResolvedValue('https://example.com/abc-defg-hij'),
-        openWindow: () => popup,
+        start,
+        openWindow: () => null,
         notify,
     });
 
-    expect(notify).toHaveBeenCalledWith(fallbackMessage);
-    expect(popup.location.href).toBe('');
-    expect(popup.close).toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith(popupBlockedMessage);
 });
+
+for (const invalidURL of [
+    'https://example.com/abc-defg-hij',
+    'http://meet.google.com/abc-defg-hij',
+    'https://meet.google.com/lookup/abc123',
+    'https://meet.google.com/ABC-DEFG-HIJ',
+    'https://meet.google.com/abc-defg-hij/extra',
+    'https://meet.google.com/abc-defg-hij?authuser=0',
+]) {
+    test(`closes the popup and rejects a non-canonical or non-Meet URL: ${invalidURL}`, async () => {
+        const popup = newPopup();
+        const notify = jest.fn();
+
+        await startMeetingInChannel('channel-id', {
+            start: jest.fn().mockResolvedValue(invalidURL),
+            openWindow: () => popup,
+            notify,
+        });
+
+        expect(notify).toHaveBeenCalledWith(fallbackMessage);
+        expect(popup.location.href).toBe('');
+        expect(popup.close).toHaveBeenCalled();
+    });
+}
 
 test('closes the popup and shows the server error when starting a meeting fails', async () => {
     const popup = newPopup();
     const notify = jest.fn();
 
     await startMeetingInChannel('channel-id', {
-        start: jest.fn().mockRejectedValue(new Error('No Google Meet room is configured for this channel')),
+        start: jest.fn().mockRejectedValue(new Error('Google Meet is not configured. Please contact your system administrator.')),
         openWindow: () => popup,
         notify,
     });
 
-    expect(notify).toHaveBeenCalledWith('No Google Meet room is configured for this channel');
+    expect(notify).toHaveBeenCalledWith('Google Meet is not configured. Please contact your system administrator.');
     expect(popup.location.href).toBe('');
     expect(popup.close).toHaveBeenCalled();
 });
@@ -125,19 +153,7 @@ test('shows a generic error for non-Error rejections', async () => {
     expect(popup.close).toHaveBeenCalled();
 });
 
-test('tells the user when the browser blocks the popup', async () => {
-    const notify = jest.fn();
-
-    await startMeetingInChannel('channel-id', {
-        start: jest.fn().mockResolvedValue(meetingURL),
-        openWindow: () => null,
-        notify,
-    });
-
-    expect(notify).toHaveBeenCalledWith(popupBlockedMessage);
-});
-
-test('uses the plugin client, window.open and window.alert by default', async () => {
+test('uses the plugin client, synchronous blank window, window.alert and opener isolation by default', async () => {
     mockStartMeeting.mockResolvedValue(meetingURL);
     const popup = newPopup();
     const openSpy = jest.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
@@ -157,8 +173,26 @@ test('uses the plugin client, window.open and window.alert by default', async ()
     }
 });
 
-test('keeps the configured Meet URL prefix and fallback messages', () => {
-    expect(meetURLPrefix).toBe('https://meet.google.com/');
+test('uses the blocked popup message and alert by default when window.open returns null', async () => {
+    mockStartMeeting.mockResolvedValue(meetingURL);
+    const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
+    const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
+
+    try {
+        await startMeetingInChannel('channel-id');
+
+        expect(openSpy).toHaveBeenCalledWith('about:blank', '_blank');
+        expect(alertSpy).toHaveBeenCalledWith(popupBlockedMessage);
+    } finally {
+        openSpy.mockRestore();
+        alertSpy.mockRestore();
+    }
+});
+
+test('keeps the canonical Meet URL validation and messages', () => {
+    expect(meetURLPattern.test(meetingURL)).toBe(true);
+    expect(isMeetURL(meetingURL)).toBe(true);
+    expect(isMeetURL('https://meet.google.com.evil.example/abc-defg-hij')).toBe(false);
     expect(formatFallbackError()).toBe(fallbackMessage);
     expect(formatPopupBlocked()).toBe(popupBlockedMessage);
 });

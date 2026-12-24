@@ -6,7 +6,7 @@ import {createIntl, createIntlCache} from 'react-intl';
 
 import en from '../i18n/en.json';
 
-export const meetURLPrefix = 'https://meet.google.com/';
+export const meetURLPattern = /^https:\/\/meet\.google\.com\/[a-z0-9]{3}-[a-z0-9]{4}-[a-z0-9]{3}$/;
 
 type MeetingMessages = Record<string, string>;
 const englishMessages: MeetingMessages = en;
@@ -14,6 +14,7 @@ const intlCache = createIntlCache();
 
 export type MeetingPopup = {
     close: () => void;
+    opener: unknown;
     location: {
         href: string;
     };
@@ -40,6 +41,10 @@ export function formatPopupBlocked(): string {
     );
 }
 
+export function isMeetURL(value: string): boolean {
+    return meetURLPattern.test(value);
+}
+
 function showError(message: string): void {
     // Mattermost 11.7 doesn't expose a toast API to plugins, so an alert is the simplest
     // cross-channel way to tell the user a meeting couldn't be started.
@@ -48,6 +53,9 @@ function showError(message: string): void {
 }
 
 function openBlankWindow(): MeetingPopup | null {
+    // Open the tab synchronously while the click still has a user gesture, then navigate it
+    // once the server has created the post. Nulling opener before navigation is the same
+    // isolation as noopener and prevents the Meet page from accessing the Mattermost window.
     const popup = window.open('about:blank', '_blank');
     if (popup) {
         popup.opener = null;
@@ -75,12 +83,10 @@ export async function startMeetingInChannel(channelId: string, deps: Partial<Mee
         return;
     }
 
-    // Open the tab synchronously while the click still has a user gesture, then navigate it
-    // once the server has created the post. On failure close the blank tab and report why.
     const popup = openWindow();
     try {
         const meetingURL = await start(channelId);
-        if (!meetingURL.startsWith(meetURLPrefix)) {
+        if (!isMeetURL(meetingURL)) {
             popup?.close();
             notify(formatFallbackError());
             return;

@@ -37,26 +37,26 @@ beforeEach(() => {
     fetchMock.mockReset();
 });
 
-test('startMeeting posts the channel and trimmed topic to the plugin endpoint', async () => {
+test('startMeeting posts the channel to the plugin endpoint', async () => {
     fetchMock.mockResolvedValue(mockResponse({meeting_url: meetingURL}));
 
-    const result = await startMeeting('channel-id', '  Weekly sync  ');
+    const result = await startMeeting('channel-id');
 
     expect(result).toBe(meetingURL);
     expect(fetchMock).toHaveBeenCalledWith(
         pluginStartURL,
         expect.objectContaining({
             method: 'post',
-            body: JSON.stringify({channel_id: 'channel-id', topic: 'Weekly sync'}),
+            body: JSON.stringify({channel_id: 'channel-id'}),
         }),
     );
 });
 
-test('startMeeting omits an empty topic and keeps the SiteURL path', async () => {
+test('startMeeting keeps the SiteURL path', async () => {
     setSiteURL('https://chat.example.com/mattermost/');
     fetchMock.mockResolvedValue(mockResponse({meeting_url: meetingURL}));
 
-    await startMeeting('channel-id', '   ');
+    await startMeeting('channel-id');
 
     expect(fetchMock).toHaveBeenCalledWith(
         `/mattermost${pluginStartURL}`,
@@ -87,9 +87,9 @@ test('startMeeting includes the session CSRF token header for POST requests', as
 });
 
 test('startMeeting uses the server error message from a failed response', async () => {
-    fetchMock.mockResolvedValue(mockResponse({error: 'No Google Meet room is configured for this channel'}, 400));
+    fetchMock.mockResolvedValue(mockResponse({error: 'Google Meet is not configured. Please contact your system administrator.'}, 503));
 
-    await expect(startMeeting('channel-id')).rejects.toThrow('No Google Meet room is configured for this channel');
+    await expect(startMeeting('channel-id')).rejects.toThrow('Google Meet is not configured. Please contact your system administrator.');
 });
 
 test('startMeeting falls back to the HTTP status when the error body is not JSON', async () => {

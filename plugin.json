@@ -1,12 +1,12 @@
 {
     "id": "pro.devgears.google-meet",
     "name": "Google Meet",
-    "description": "Start a Google Meet call in any channel with one click.",
+    "description": "Create a new Google Meet link in any channel with one click.",
     "homepage_url": "https://github.com/devgears-pro/mattermost-plugin-google-meet",
     "support_url": "https://github.com/devgears-pro/mattermost-plugin-google-meet/issues",
-    "release_notes_url": "https://github.com/devgears-pro/mattermost-plugin-google-meet/releases/tag/v0.1.2",
+    "release_notes_url": "https://github.com/devgears-pro/mattermost-plugin-google-meet/releases/tag/v0.2.0",
     "icon_path": "assets/icon.svg",
-    "version": "0.1.2",
+    "version": "0.2.0",
     "min_server_version": "11.7.0",
     "server": {
         "executables": {
@@ -21,17 +21,35 @@
         "bundle_path": "webapp/dist/main.js"
     },
     "settings_schema": {
-        "header": "Configure the default Google Meet room. Channels without a room override use this room.",
-        "footer": "Users can override the room for a channel with `/meet room set <url>`.",
+        "header": "Configure a Google OAuth web client and connect one shared Google account so Mattermost users can create new Google Meet links with one click.",
+        "footer": "After saving these settings, a system admin runs `/meet connect` to connect the shared Google account. See the README for Google Cloud setup and limitations.",
         "settings": [
             {
-                "key": "MeetURL",
-                "display_name": "Google Meet Room URL:",
+                "key": "GoogleClientID",
+                "display_name": "Google OAuth Client ID:",
                 "type": "text",
-                "help_text": "The default Google Meet room URL, for example https://meet.google.com/xxx-xxxx-xxx. Must be a clean https://meet.google.com/ room link with a 3-4-3 meeting code.",
-                "placeholder": "https://meet.google.com/xxx-xxxx-xxx",
+                "help_text": "OAuth 2.0 Web application Client ID from Google Cloud Console.",
+                "placeholder": "1234567890-abc.apps.googleusercontent.com",
                 "default": null,
                 "secret": false
+            },
+            {
+                "key": "GoogleClientSecret",
+                "display_name": "Google OAuth Client Secret:",
+                "type": "text",
+                "help_text": "OAuth 2.0 Web application Client Secret from Google Cloud Console.",
+                "placeholder": "GOCSPX-...",
+                "default": null,
+                "secret": true
+            },
+            {
+                "key": "EncryptionKey",
+                "display_name": "Encryption Key:",
+                "type": "text",
+                "help_text": "Base64-encoded 32-byte key used to encrypt the stored Google OAuth token. Generate one with: openssl rand -base64 32",
+                "placeholder": "Base64-encoded 32-byte key",
+                "default": null,
+                "secret": true
             }
         ]
     }

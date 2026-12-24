@@ -344,7 +344,7 @@ endif
 .PHONY: server-coverage
 server-coverage: check-go apply install-go-tools test-scripts
 ifneq ($(HAS_SERVER),)
-	$(GO) test $(GO_TEST_FLAGS) -covermode=atomic -coverprofile=server/coverage.out ./server/ ./server/api ./server/command ./server/meeting ./server/store/kvstore
+	$(GO) test $(GO_TEST_FLAGS) -covermode=atomic -coverprofile=server/coverage.out ./server/ ./server/api ./server/command ./server/meeting ./server/google ./server/secrets ./server/store/kvstore
 	$(GO) tool cover -func=server/coverage.out
 	GO="$(GO)" ./build/check-coverage.sh server/coverage.out 85
 endif

@@ -14,32 +14,78 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/devgears-pro/mattermost-plugin-google-meet/server/meeting"
+	"github.com/devgears-pro/mattermost-plugin-google-meet/server/store/kvstore"
 	"github.com/devgears-pro/mattermost-plugin-google-meet/server/store/kvstore/mocks"
 )
 
 var (
-	testUserID    = "user-id"
+	testUserID    = model.NewId()
 	testChannelID = model.NewId()
 )
 
-const (
-	defaultRoom = "https://meet.google.com/aaa-bbbb-ccc"
-	overrideURL = "https://meet.google.com/xxx-yyyy-zzz"
-)
+type commandTestAPI struct {
+	*plugintest.API
+	errorLogs []string
+	audits    []*model.AuditRecord
+}
 
-func newTestCommandHandler(t *testing.T, configuredRoom string) (*Handler, *plugintest.API, *mocks.MockKVStore) {
+func (a *commandTestAPI) LogDebug(string, ...any) {}
+func (a *commandTestAPI) LogInfo(string, ...any)  {}
+func (a *commandTestAPI) LogWarn(string, ...any)  {}
+
+func (a *commandTestAPI) LogError(msg string, keyValuePairs ...any) {
+	entry := msg
+	for _, value := range keyValuePairs {
+		entry += " " + valueString(value)
+	}
+	a.errorLogs = append(a.errorLogs, entry)
+}
+
+func (a *commandTestAPI) LogAuditRec(record *model.AuditRecord) {
+	a.audits = append(a.audits, record)
+}
+
+func (a *commandTestAPI) lastAudit() *model.AuditRecord {
+	if len(a.audits) == 0 {
+		return nil
+	}
+	return a.audits[len(a.audits)-1]
+}
+
+func valueString(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case error:
+		return typed.Error()
+	default:
+		return ""
+	}
+}
+
+func validConfig() meeting.Config {
+	return meeting.Config{
+		ClientID:      "client-id.apps.googleusercontent.com",
+		ClientSecret:  "client-secret-value",
+		EncryptionKey: "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+		SiteURL:       "https://chat.example.com",
+	}
+}
+
+func newTestCommandHandler(t *testing.T, cfg meeting.Config) (*Handler, *plugintest.API, *mocks.MockKVStore, *commandTestAPI) {
 	t.Helper()
-	api := &plugintest.API{}
-	t.Cleanup(func() { api.AssertExpectations(t) })
-	api.On("RegisterCommand", mock.Anything).Return(nil).Once()
+	rawAPI := &plugintest.API{}
+	t.Cleanup(func() { rawAPI.AssertExpectations(t) })
+	api := &commandTestAPI{API: rawAPI}
+	rawAPI.On("RegisterCommand", mock.Anything).Return(nil).Once()
 
 	client := pluginapi.NewClient(api, &plugintest.Driver{})
 	store := mocks.NewMockKVStore(gomock.NewController(t))
-	meetings := meeting.NewService(api, client, store, func() string { return configuredRoom })
+	meetings := meeting.NewService(api, client, store, func() meeting.Config { return cfg })
 
 	handler, err := NewCommandHandler(api, client, meetings)
 	require.NoError(t, err)
-	return handler.(*Handler), api, store
+	return handler.(*Handler), rawAPI, store, api
 }
 
 func execute(t *testing.T, handler *Handler, command string) *model.CommandResponse {
@@ -61,339 +107,215 @@ func executeEphemeral(t *testing.T, handler *Handler, command string) string {
 	return resp.Text
 }
 
-func allowPost(api *plugintest.API) {
-	api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionCreatePost).Return(true)
-	api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
-}
-
-func TestNewCommandHandler(t *testing.T) {
+func TestNewCommandHandlerRegistersAdminCommand(t *testing.T) {
 	t.Run("returns an error when registration fails", func(t *testing.T) {
-		api := &plugintest.API{}
-		t.Cleanup(func() { api.AssertExpectations(t) })
+		rawAPI := &plugintest.API{}
+		t.Cleanup(func() { rawAPI.AssertExpectations(t) })
+		api := &commandTestAPI{API: rawAPI}
 		client := pluginapi.NewClient(api, &plugintest.Driver{})
 		store := mocks.NewMockKVStore(gomock.NewController(t))
-		meetings := meeting.NewService(api, client, store, func() string { return "" })
-		api.On("RegisterCommand", mock.Anything).Return(errors.New("boom"))
+		meetings := meeting.NewService(api, client, store, func() meeting.Config { return meeting.Config{} })
+		rawAPI.On("RegisterCommand", mock.Anything).Return(errors.New("boom")).Once()
 
 		handler, err := NewCommandHandler(api, client, meetings)
 
 		assert.Nil(t, handler)
 		assert.ErrorContains(t, err, "failed to register /meet command")
 	})
+
+	t.Run("registers /meet without room or topic autocomplete", func(t *testing.T) {
+		rawAPI := &plugintest.API{}
+		t.Cleanup(func() { rawAPI.AssertExpectations(t) })
+		var registered *model.Command
+		rawAPI.On("RegisterCommand", mock.MatchedBy(func(command *model.Command) bool {
+			registered = command
+			return true
+		})).Return(nil).Once()
+		api := &commandTestAPI{API: rawAPI}
+		client := pluginapi.NewClient(api, &plugintest.Driver{})
+		store := mocks.NewMockKVStore(gomock.NewController(t))
+		meetings := meeting.NewService(api, client, store, func() meeting.Config { return meeting.Config{} })
+
+		_, err := NewCommandHandler(api, client, meetings)
+
+		require.NoError(t, err)
+		require.NotNil(t, registered)
+		assert.Equal(t, "meet", registered.Trigger)
+		assert.False(t, registered.AutoComplete)
+		assert.Nil(t, registered.AutocompleteData)
+		assert.NotContains(t, registered.AutoCompleteHint, "room")
+		assert.NotContains(t, registered.AutoCompleteDesc, "room")
+	})
 }
 
 func TestMeetHelp(t *testing.T) {
-	handler, _, _ := newTestCommandHandler(t, defaultRoom)
+	t.Run("regular users are told to click the header button", func(t *testing.T) {
+		handler, rawAPI, _, api := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Once()
 
-	text := executeEphemeral(t, handler, "/meet help")
+		text := executeEphemeral(t, handler, "/meet help")
 
-	assert.Contains(t, text, "/meet [topic]")
-	assert.Contains(t, text, "/meet start [topic]")
-	assert.Contains(t, text, "/meet room set <url>")
-	assert.Contains(t, text, "/meet room clear")
-	assert.Contains(t, text, "/meet room show")
-	assert.Contains(t, text, "/meet help")
+		assert.Contains(t, text, "Click the Google Meet button")
+		assert.NotContains(t, text, "/meet connect")
+		assert.NotContains(t, text, "/meet room")
+		assert.Empty(t, api.audits)
+	})
+
+	t.Run("system admins see only the admin commands", func(t *testing.T) {
+		handler, rawAPI, _, _ := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Once()
+
+		text := executeEphemeral(t, handler, "/meet help")
+
+		assert.Contains(t, text, "Click the Google Meet button")
+		assert.Contains(t, text, "/meet connect")
+		assert.Contains(t, text, "/meet disconnect")
+		assert.Contains(t, text, "/meet help")
+		assert.NotContains(t, text, "/meet room")
+		assert.NotContains(t, text, "/meet [topic]")
+		assert.NotContains(t, text, "/meet start")
+	})
+
+	t.Run("bare /meet shows help", func(t *testing.T) {
+		handler, rawAPI, _, _ := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Once()
+
+		text := executeEphemeral(t, handler, "/meet")
+
+		assert.Contains(t, text, "Click the Google Meet button")
+	})
 }
 
 func TestMeetParsing(t *testing.T) {
 	t.Run("empty command is ephemeral", func(t *testing.T) {
-		handler, _, _ := newTestCommandHandler(t, defaultRoom)
+		handler, _, _, _ := newTestCommandHandler(t, validConfig())
 
 		assert.Equal(t, "Empty command", executeEphemeral(t, handler, ""))
 	})
 
 	t.Run("unknown command is ephemeral", func(t *testing.T) {
-		handler, _, _ := newTestCommandHandler(t, defaultRoom)
+		handler, _, _, _ := newTestCommandHandler(t, validConfig())
 
 		assert.Equal(t, "Unknown command: /other", executeEphemeral(t, handler, "/other"))
 	})
-}
 
-func TestMeetStart(t *testing.T) {
-	t.Run("starts a meeting with the default room and no topic", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		allowPost(api)
-		store.EXPECT().GetChannelRoom(testChannelID).Return("", nil)
-		api.On("CreatePost", mock.MatchedBy(func(post *model.Post) bool {
-			return post.ChannelId == testChannelID && post.UserId == testUserID && post.Message == "**Google Meet**\n"+defaultRoom
-		})).Return(&model.Post{Id: model.NewId()}, nil).Once()
-		api.On("LogAuditRec", mock.Anything).Once()
-
-		text := executeEphemeral(t, handler, "/meet")
-
-		assert.Contains(t, text, defaultRoom)
-	})
-
-	t.Run("treats a bare argument as the topic", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		allowPost(api)
-		store.EXPECT().GetChannelRoom(testChannelID).Return("", nil)
-		api.On("CreatePost", mock.MatchedBy(func(post *model.Post) bool {
-			return strings.Contains(post.Message, "Weekly sync") && strings.Contains(post.Message, defaultRoom)
-		})).Return(&model.Post{Id: model.NewId()}, nil).Once()
-		api.On("LogAuditRec", mock.Anything).Once()
+	t.Run("old topic commands do not post a meeting", func(t *testing.T) {
+		handler, rawAPI, _, api := newTestCommandHandler(t, validConfig())
 
 		text := executeEphemeral(t, handler, "/meet Weekly sync")
 
-		assert.Contains(t, text, defaultRoom)
+		assert.Contains(t, text, "Unknown command")
+		assert.Contains(t, text, "Click the Google Meet button")
+		rawAPI.AssertNotCalled(t, "HasPermissionToChannel", mock.Anything, mock.Anything, mock.Anything)
+		rawAPI.AssertNotCalled(t, "CreatePost", mock.Anything)
+		assert.Empty(t, api.audits)
 	})
 
-	t.Run("parses the start subcommand and topic", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		allowPost(api)
-		store.EXPECT().GetChannelRoom(testChannelID).Return("", nil)
-		api.On("CreatePost", mock.MatchedBy(func(post *model.Post) bool {
-			return strings.Contains(post.Message, "**Google Meet: Standup**")
-		})).Return(&model.Post{Id: model.NewId()}, nil).Once()
-		api.On("LogAuditRec", mock.Anything).Once()
+	t.Run("usage errors for extra arguments", func(t *testing.T) {
+		handler, _, _, _ := newTestCommandHandler(t, validConfig())
 
-		text := executeEphemeral(t, handler, "/meet start Standup")
+		assert.Contains(t, executeEphemeral(t, handler, "/meet connect now"), "Usage: `/meet connect`")
+		assert.Contains(t, executeEphemeral(t, handler, "/meet disconnect now"), "Usage: `/meet disconnect`")
+		assert.Contains(t, executeEphemeral(t, handler, "/meet help now"), "Usage: `/meet help`")
+	})
+}
 
-		assert.Contains(t, text, defaultRoom)
+func TestMeetConnect(t *testing.T) {
+	t.Run("system admin receives an ephemeral Google authorization link", func(t *testing.T) {
+		handler, rawAPI, store, api := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Once()
+		var stored kvstore.OAuthState
+		store.EXPECT().SetOAuthState(gomock.Any()).DoAndReturn(func(state kvstore.OAuthState) error {
+			stored = state
+			return nil
+		}).Times(1)
+
+		text := executeEphemeral(t, handler, "/meet connect")
+
+		assert.Contains(t, text, "Open this link to connect the shared Google account")
+		assert.Contains(t, text, "client_id=client-id.apps.googleusercontent.com")
+		assert.Contains(t, text, "scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.app.created")
+		assert.Contains(t, text, "redirect_uri=https%3A%2F%2Fchat.example.com%2Fplugins%2Fpro.devgears.google-meet%2Fapi%2Fv1%2Foauth%2Fcallback")
+		assert.NotContains(t, text, "client-secret-value")
+		assert.Equal(t, testUserID, stored.UserID)
+		assert.NotEmpty(t, stored.StateHash)
+		require.NotNil(t, api.lastAudit())
+		assert.Equal(t, model.AuditStatusSuccess, api.lastAudit().Status)
 	})
 
-	t.Run("posts the channel override", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		allowPost(api)
-		store.EXPECT().GetChannelRoom(testChannelID).Return(overrideURL, nil)
-		api.On("CreatePost", mock.MatchedBy(func(post *model.Post) bool {
-			return strings.Contains(post.Message, overrideURL)
-		})).Return(&model.Post{Id: model.NewId()}, nil).Once()
-		api.On("LogAuditRec", mock.Anything).Once()
+	t.Run("regular users cannot connect the shared account", func(t *testing.T) {
+		handler, rawAPI, _, api := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Once()
 
-		text := executeEphemeral(t, handler, "/meet")
+		text := executeEphemeral(t, handler, "/meet connect")
 
-		assert.Contains(t, text, overrideURL)
+		assert.Contains(t, text, "Only system administrators can connect")
+		assert.Equal(t, model.AuditStatusFail, api.lastAudit().Status)
 	})
 
-	t.Run("has a clear error when no room is configured", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, "")
-		allowPost(api)
-		store.EXPECT().GetChannelRoom(testChannelID).Return("", nil)
-		api.On("LogAuditRec", mock.Anything).Once()
+	t.Run("shows a configuration error when settings are missing", func(t *testing.T) {
+		handler, rawAPI, _, api := newTestCommandHandler(t, meeting.Config{})
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Once()
 
-		text := executeEphemeral(t, handler, "/meet")
+		text := executeEphemeral(t, handler, "/meet connect")
 
-		assert.Contains(t, text, "No Google Meet room is configured for this channel")
-		api.AssertNotCalled(t, "CreatePost", mock.Anything)
+		assert.Contains(t, text, "Google Meet is not configured")
+		assert.Equal(t, model.AuditStatusFail, api.lastAudit().Status)
 	})
 
-	t.Run("rejects users who can't post", func(t *testing.T) {
-		handler, api, _ := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionCreatePost).Return(false)
-		api.On("LogAuditRec", mock.Anything).Once()
+	t.Run("logs internal errors without leaking them", func(t *testing.T) {
+		handler, rawAPI, store, api := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Once()
+		store.EXPECT().SetOAuthState(gomock.Any()).Return(errors.New("kv unavailable")).Times(1)
 
-		text := executeEphemeral(t, handler, "/meet")
+		text := executeEphemeral(t, handler, "/meet connect")
 
-		assert.Contains(t, text, "don't have permission to post")
-		api.AssertNotCalled(t, "CreatePost", mock.Anything)
-	})
-
-	t.Run("logs internal errors and shows a generic message", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		allowPost(api)
-		store.EXPECT().GetChannelRoom(testChannelID).Return("", errors.New("kv unavailable"))
-		api.On("LogAuditRec", mock.Anything).Once()
-		api.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once()
-
-		text := executeEphemeral(t, handler, "/meet")
-
-		assert.Contains(t, text, "Couldn't start the Google Meet call")
+		assert.Contains(t, text, "Couldn't start the Google account connection")
 		assert.NotContains(t, text, "kv unavailable")
-	})
-
-	t.Run("rejects too long topics", func(t *testing.T) {
-		handler, api, _ := newTestCommandHandler(t, defaultRoom)
-		api.On("LogAuditRec", mock.Anything).Once()
-
-		text := executeEphemeral(t, handler, "/meet "+strings.Repeat("a", meeting.MaxTopicRunes+1))
-
-		assert.Contains(t, text, "Topic is too long")
+		require.NotEmpty(t, api.errorLogs)
+		assert.Contains(t, api.errorLogs[0], "kv unavailable")
+		assert.Equal(t, model.AuditStatusFail, api.lastAudit().Status)
 	})
 }
 
-func TestMeetRoomSet(t *testing.T) {
-	t.Run("sets the room for a system admin", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true)
-		store.EXPECT().SetChannelRoom(testChannelID, overrideURL).Return(nil)
-		api.On("LogAuditRec", mock.Anything).Once()
+func TestMeetDisconnect(t *testing.T) {
+	t.Run("system admin disconnects the shared account", func(t *testing.T) {
+		handler, rawAPI, store, api := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Once()
+		store.EXPECT().DeleteOAuthToken().Return(nil).Times(1)
+		store.EXPECT().DeleteCalendarID().Return(nil).Times(1)
+		store.EXPECT().DeleteOAuthState().Return(nil).Times(1)
 
-		text := executeEphemeral(t, handler, "/meet room set "+overrideURL)
+		text := executeEphemeral(t, handler, "/meet disconnect")
 
-		assert.Contains(t, text, overrideURL)
+		assert.Contains(t, text, "The shared Google account was disconnected")
+		require.NotNil(t, api.lastAudit())
+		assert.Equal(t, model.AuditStatusSuccess, api.lastAudit().Status)
 	})
 
-	t.Run("sets a normalized room for a channel admin", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
-		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
-		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
-			ChannelId: testChannelID,
-			UserId:    testUserID,
-			Roles:     model.ChannelUserRoleId + " " + model.ChannelAdminRoleId,
-		}, nil)
-		store.EXPECT().SetChannelRoom(testChannelID, overrideURL).Return(nil)
-		api.On("LogAuditRec", mock.Anything).Once()
+	t.Run("regular users cannot disconnect the shared account", func(t *testing.T) {
+		handler, rawAPI, _, api := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false).Once()
 
-		text := executeEphemeral(t, handler, "/meet room set https://MEET.GOOGLE.COM/xxx-yyyy-zzz")
+		text := executeEphemeral(t, handler, "/meet disconnect")
 
-		assert.Contains(t, text, overrideURL)
+		assert.Contains(t, text, "Only system administrators can disconnect")
+		assert.Equal(t, model.AuditStatusFail, api.lastAudit().Status)
 	})
 
-	t.Run("rejects an invalid URL", func(t *testing.T) {
-		handler, api, _ := newTestCommandHandler(t, defaultRoom)
-		api.On("LogAuditRec", mock.Anything).Once()
+	t.Run("logs internal errors without leaking them", func(t *testing.T) {
+		handler, rawAPI, store, api := newTestCommandHandler(t, validConfig())
+		rawAPI.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true).Once()
+		store.EXPECT().DeleteOAuthToken().Return(errors.New("kv unavailable")).Times(1)
+		store.EXPECT().DeleteCalendarID().Return(nil).Times(1)
+		store.EXPECT().DeleteOAuthState().Return(nil).Times(1)
 
-		text := executeEphemeral(t, handler, "/meet room set https://example.com/xxx-yyyy-zzz")
+		text := executeEphemeral(t, handler, "/meet disconnect")
 
-		assert.Contains(t, text, "Invalid Google Meet URL")
-	})
-
-	t.Run("rejects a URL with a U+FEFF Markdown payload", func(t *testing.T) {
-		handler, api, _ := newTestCommandHandler(t, defaultRoom)
-		api.On("LogAuditRec", mock.Anything).Once()
-
-		text := executeEphemeral(t, handler, "/meet room set https://meet.google.com/abc-defg-hij?x=\uFEFF[click](https://evil.example)")
-
-		assert.Contains(t, text, "Invalid Google Meet URL")
-	})
-
-	t.Run("shows usage when the URL is missing", func(t *testing.T) {
-		handler, _, _ := newTestCommandHandler(t, defaultRoom)
-
-		text := executeEphemeral(t, handler, "/meet room set")
-
-		assert.Contains(t, text, "Usage: `/meet room set")
-	})
-
-	t.Run("rejects a regular channel member", func(t *testing.T) {
-		handler, api, _ := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
-		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypePrivate}, nil)
-		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
-			ChannelId: testChannelID,
-			UserId:    testUserID,
-			Roles:     model.ChannelUserRoleId,
-		}, nil)
-		api.On("LogAuditRec", mock.Anything).Once()
-
-		text := executeEphemeral(t, handler, "/meet room set "+overrideURL)
-
-		assert.Contains(t, text, "don't have permission to change")
-	})
-
-	t.Run("logs internal errors and shows a generic message", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true)
-		store.EXPECT().SetChannelRoom(testChannelID, overrideURL).Return(errors.New("kv unavailable"))
-		api.On("LogAuditRec", mock.Anything).Once()
-		api.On("LogError", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Once()
-
-		text := executeEphemeral(t, handler, "/meet room set "+overrideURL)
-
-		assert.Contains(t, text, "Couldn't update this channel's Google Meet room")
+		assert.Contains(t, text, "Couldn't disconnect the shared Google account")
 		assert.NotContains(t, text, "kv unavailable")
-	})
-}
-
-func TestMeetRoomClear(t *testing.T) {
-	t.Run("clears the room override", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(true)
-		store.EXPECT().DeleteChannelRoom(testChannelID).Return(nil)
-		api.On("LogAuditRec", mock.Anything).Once()
-
-		text := executeEphemeral(t, handler, "/meet room clear")
-
-		assert.Contains(t, text, "override was removed")
-	})
-
-	t.Run("rejects a regular channel member", func(t *testing.T) {
-		handler, api, _ := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionTo", testUserID, model.PermissionManageSystem).Return(false)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
-		api.On("GetChannel", testChannelID).Return(&model.Channel{Id: testChannelID, Type: model.ChannelTypeOpen}, nil)
-		api.On("GetChannelMember", testChannelID, testUserID).Return(&model.ChannelMember{
-			ChannelId: testChannelID,
-			UserId:    testUserID,
-			Roles:     model.ChannelUserRoleId,
-		}, nil)
-		api.On("LogAuditRec", mock.Anything).Once()
-
-		text := executeEphemeral(t, handler, "/meet room clear")
-
-		assert.Contains(t, text, "don't have permission to change")
-	})
-
-	t.Run("shows usage for extra arguments", func(t *testing.T) {
-		handler, _, _ := newTestCommandHandler(t, defaultRoom)
-
-		text := executeEphemeral(t, handler, "/meet room clear now")
-
-		assert.Contains(t, text, "Usage: `/meet room clear`")
-	})
-}
-
-func TestMeetRoomShow(t *testing.T) {
-	t.Run("shows the global default", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
-		store.EXPECT().GetChannelRoom(testChannelID).Return("", nil)
-
-		text := executeEphemeral(t, handler, "/meet room show")
-
-		assert.Contains(t, text, defaultRoom)
-		assert.Contains(t, text, meeting.RoomSourceGlobalDef)
-	})
-
-	t.Run("shows the channel override", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
-		store.EXPECT().GetChannelRoom(testChannelID).Return(overrideURL, nil)
-
-		text := executeEphemeral(t, handler, "/meet room show")
-
-		assert.Contains(t, text, overrideURL)
-		assert.Contains(t, text, meeting.RoomSourceOverride)
-	})
-
-	t.Run("explains when no room is configured", func(t *testing.T) {
-		handler, api, store := newTestCommandHandler(t, "")
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(true)
-		store.EXPECT().GetChannelRoom(testChannelID).Return("", nil)
-
-		text := executeEphemeral(t, handler, "/meet room show")
-
-		assert.Contains(t, text, "No Google Meet room is configured")
-	})
-
-	t.Run("rejects users who can't read the channel", func(t *testing.T) {
-		handler, api, _ := newTestCommandHandler(t, defaultRoom)
-		api.On("HasPermissionToChannel", testUserID, testChannelID, model.PermissionReadChannel).Return(false)
-
-		text := executeEphemeral(t, handler, "/meet room show")
-
-		assert.Contains(t, text, "don't have permission to view")
-	})
-}
-
-func TestMeetRoomUsage(t *testing.T) {
-	t.Run("shows usage without a subcommand", func(t *testing.T) {
-		handler, _, _ := newTestCommandHandler(t, defaultRoom)
-
-		text := executeEphemeral(t, handler, "/meet room")
-
-		assert.Contains(t, text, "Usage: `/meet room set <url>`")
-	})
-
-	t.Run("rejects an unknown subcommand", func(t *testing.T) {
-		handler, _, _ := newTestCommandHandler(t, defaultRoom)
-
-		text := executeEphemeral(t, handler, "/meet room rename")
-
-		assert.Contains(t, text, "Unknown room command")
+		require.NotEmpty(t, api.errorLogs)
+		assert.True(t, strings.Contains(api.errorLogs[0], "kv unavailable"))
+		assert.Equal(t, model.AuditStatusFail, api.lastAudit().Status)
 	})
 }

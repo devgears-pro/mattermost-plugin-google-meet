@@ -35,9 +35,10 @@ CI runs the same lint, typecheck, coverage, build, pinned `govulncheck@v1.11.0`,
 ## Code guidelines
 
 - Keep the server authoritative. Every route and slash command checks Mattermost permissions on the server; hiding UI is not a permission check.
-- Use the shared meeting service for room validation, resolution and permissions so the HTTP API and slash commands cannot drift. Room URLs must stay canonical `https://meet.google.com/<meeting-code>` links; reject whitespace, control/format characters and Markdown-capable query payloads.
-- State changes write Mattermost audit records (actor/session/IP/path metadata and validated IDs only, never room URLs, topics or content) and use POST/PUT/PATCH/DELETE, never GET.
-- Never log secrets, tokens, message content or room URLs; return generic messages for internal errors.
+- Use the shared meeting service for Meet link validation, shared-account OAuth handling, attendee collection and permissions so the HTTP API and slash commands cannot drift. Meet URLs must stay canonical `https://meet.google.com/<meeting-code>` links; reject whitespace, control/format characters and Markdown-capable query payloads.
+- State changes write Mattermost audit records (actor/session/IP/path metadata and validated IDs only, never OAuth codes/state, tokens, member emails or content) and use POST/PUT/PATCH/DELETE, never GET. The OAuth callback is a state-protected Google GET redirect.
+- Never log secrets, OAuth tokens/codes/state, client credentials, message content or member emails; return generic messages for internal errors.
+- Encrypt the shared Google OAuth token with AES-256-GCM before storing it in plugin KV, and keep the Google scope limited to `https://www.googleapis.com/auth/calendar.app.created`.
 - Keep webapp business logic out of React components. Typed API requests/responses live in `webapp/src/types/api.ts`, API calls in `webapp/src/client.ts`, and action logic in `webapp/src/meeting.ts`. Avoid `any` and unnecessary type casts.
 - All UI strings go through react-intl and `webapp/i18n/en.json`.
 - Do not add dependencies that the Mattermost host, Compass or the standard library already provide.

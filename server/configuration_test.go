@@ -1,83 +1,86 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+func validKey() string {
+	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))
+}
+
+func validConfiguration() *configuration {
+	return &configuration{
+		GoogleClientID:     "123456.apps.googleusercontent.com",
+		GoogleClientSecret: "test-client-value",
+		EncryptionKey:      validKey(),
+	}
+}
+
 func TestValidateConfiguration(t *testing.T) {
-	for name, tc := range map[string]struct {
-		input   string
-		want    string
-		wantErr bool
-	}{
-		"accepts a Meet room URL": {
-			input: "https://meet.google.com/abc-defg-hij",
-			want:  "https://meet.google.com/abc-defg-hij",
+	t.Run("accepts an all-empty unconfigured plugin", func(t *testing.T) {
+		c := &configuration{}
+
+		err := validateConfiguration(c)
+
+		require.NoError(t, err)
+		assert.Equal(t, configuration{}, *c)
+	})
+
+	t.Run("accepts and trims valid settings", func(t *testing.T) {
+		key := validKey()
+		c := &configuration{
+			GoogleClientID:     "  123456.apps.googleusercontent.com\n",
+			GoogleClientSecret: "\ttest-client-value ",
+			EncryptionKey:      " " + key + " ",
+		}
+
+		err := validateConfiguration(c)
+
+		require.NoError(t, err)
+		assert.Equal(t, "123456.apps.googleusercontent.com", c.GoogleClientID)
+		assert.Equal(t, "test-client-value", c.GoogleClientSecret)
+		assert.Equal(t, key, c.EncryptionKey)
+	})
+
+	t.Run("accepts an unpadded base64 key", func(t *testing.T) {
+		c := validConfiguration()
+		c.EncryptionKey = "MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE"
+
+		require.NoError(t, validateConfiguration(c))
+	})
+
+	for name, mutate := range map[string]func(*configuration){
+		"missing client ID":      func(c *configuration) { c.GoogleClientID = "" },
+		"missing client secret":  func(c *configuration) { c.GoogleClientSecret = "" },
+		"missing encryption key": func(c *configuration) { c.EncryptionKey = "" },
+		"invalid base64 key":     func(c *configuration) { c.EncryptionKey = "not-base64!!!" },
+		"short encryption key":   func(c *configuration) { c.EncryptionKey = base64.StdEncoding.EncodeToString([]byte("short")) },
+		"long encryption key": func(c *configuration) {
+			c.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 33))
 		},
-		"accepts digits in the meeting code": {
-			input: "https://meet.google.com/abc-1234-xyz",
-			want:  "https://meet.google.com/abc-1234-xyz",
-		},
-		"normalizes the host": {
-			input: "https://MEET.GOOGLE.COM/abc-defg-hij",
-			want:  "https://meet.google.com/abc-defg-hij",
-		},
-		"rejects surrounding whitespace": {
-			input:   "  https://meet.google.com/abc-defg-hij  ",
-			wantErr: true,
-		},
-		"rejects query parameters": {
-			input:   "https://meet.google.com/abc-defg-hij?authuser=0",
-			wantErr: true,
-		},
-		"rejects a U+FEFF payload": {
-			input:   "https://meet.google.com/abc-defg-hij?x=\uFEFF[click](https://evil.example)",
-			wantErr: true,
-		},
-		"rejects a missing URL": {
-			input:   "",
-			wantErr: true,
-		},
-		"rejects whitespace only": {
-			input:   "   ",
-			wantErr: true,
-		},
-		"rejects http": {
-			input:   "http://meet.google.com/abc-defg-hij",
-			wantErr: true,
-		},
-		"rejects another host": {
-			input:   "https://example.com/abc-defg-hij",
-			wantErr: true,
-		},
-		"rejects a lookalike host": {
-			input:   "https://meet.google.com.evil.example/abc-defg-hij",
-			wantErr: true,
-		},
-		"rejects a missing room path": {
-			input:   "https://meet.google.com/",
-			wantErr: true,
+		"space inside client ID":   func(c *configuration) { c.GoogleClientID = "client id" },
+		"newline inside secret":    func(c *configuration) { c.GoogleClientSecret = "secret\nvalue" },
+		"format char in client ID": func(c *configuration) { c.GoogleClientID = "client\uFEFFid" },
+		"too long client ID": func(c *configuration) {
+			c.GoogleClientID = string(bytes.Repeat([]byte{'a'}, maxCredentialSettingLength+1))
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			c := &configuration{MeetURL: tc.input}
+		t.Run("rejects "+name, func(t *testing.T) {
+			c := validConfiguration()
+			mutate(c)
 
 			err := validateConfiguration(c)
 
-			if tc.wantErr {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "MeetURL")
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, c.MeetURL)
+			require.Error(t, err)
 		})
 	}
 
-	t.Run("rejects a nil configuration", func(t *testing.T) {
+	t.Run("rejects nil configuration", func(t *testing.T) {
 		assert.Error(t, validateConfiguration(nil))
 	})
 }

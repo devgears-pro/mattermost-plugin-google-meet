@@ -53,12 +53,8 @@ async function doFetch(path: string, options: Options = {}): Promise<unknown> {
     return body;
 }
 
-export async function startMeeting(channelId: string, topic?: string): Promise<string> {
+export async function startMeeting(channelId: string): Promise<string> {
     const request: StartMeetingRequest = {channel_id: channelId};
-    const trimmedTopic = topic?.trim();
-    if (trimmedTopic) {
-        request.topic = trimmedTopic;
-    }
 
     const body = await doFetch('/start', {
         method: 'post',

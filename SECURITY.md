@@ -27,8 +27,8 @@ In scope:
 
 - The plugin server (`server/`) and webapp bundle (`webapp/`).
 - Authentication and authorization checks for the HTTP API and `/meet` slash commands.
-- URL validation for `MeetURL` and `/meet room set`.
-- Handling of user input, logs, plugin KV data and audit records.
+- URL validation for returned Google Meet links and the OAuth callback/state flow.
+- Handling and encryption of the shared Google OAuth token, plugin KV data, audit records and logs.
 
 Out of scope:
 

@@ -3,7 +3,6 @@
 
 export type StartMeetingRequest = {
     channel_id: string;
-    topic?: string;
 };
 
 export type StartMeetingResponse = {

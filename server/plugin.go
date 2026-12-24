@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -21,7 +22,8 @@ type Plugin struct {
 	// kvstore is the client used to read/write KV records for this plugin.
 	kvstore kvstore.KVStore
 
-	// meetings resolves and changes Google Meet rooms and posts meeting links.
+	// meetings creates Google Meet links, manages the shared Google OAuth connection and
+	// posts meeting links.
 	meetings *meeting.Service
 
 	// client is the Mattermost server API client.
@@ -46,9 +48,7 @@ func (p *Plugin) OnActivate() error {
 	p.client = pluginapi.NewClient(p.API, p.Driver)
 
 	p.kvstore = kvstore.NewKVStore(p.client)
-	p.meetings = meeting.NewService(p.API, p.client, p.kvstore, func() string {
-		return p.getConfiguration().MeetURL
-	})
+	p.meetings = meeting.NewService(p.API, p.client, p.kvstore, p.meetingConfig)
 
 	commandClient, err := command.NewCommandHandler(p.API, p.client, p.meetings)
 	if err != nil {
@@ -61,17 +61,25 @@ func (p *Plugin) OnActivate() error {
 	return nil
 }
 
-// ChannelWillBeArchived deletes a channel's Google Meet room override when the channel is
-// archived. Mattermost server has no channel-deleted hook; archiving is the closest cleanup
-// point. Cleanup failures are logged and never block archiving.
-func (p *Plugin) ChannelWillBeArchived(_ *plugin.Context, channel *model.Channel) string {
-	if channel == nil || !model.IsValidId(channel.Id) || p.kvstore == nil {
+func (p *Plugin) meetingConfig() meeting.Config {
+	cfg := p.getConfiguration()
+	return meeting.Config{
+		ClientID:      cfg.GoogleClientID,
+		ClientSecret:  cfg.GoogleClientSecret,
+		EncryptionKey: cfg.EncryptionKey,
+		SiteURL:       p.siteURL(),
+	}
+}
+
+func (p *Plugin) siteURL() string {
+	if p.client == nil {
 		return ""
 	}
-	if err := p.kvstore.DeleteChannelRoom(channel.Id); err != nil {
-		p.API.LogError("Failed to delete Google Meet room for archived channel", "channel_id", channel.Id, "error", err.Error())
+	config := p.client.Configuration.GetConfig()
+	if config == nil || config.ServiceSettings.SiteURL == nil {
+		return ""
 	}
-	return ""
+	return strings.TrimSpace(*config.ServiceSettings.SiteURL)
 }
 
 // ServeHTTP is invoked for requests to /plugins/{plugin_id}.

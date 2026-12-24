@@ -6,22 +6,15 @@ import {createIntl, createIntlCache} from 'react-intl';
 
 import en from '../i18n/en.json';
 
-export const meetURLPrefix = 'https://meet.google.com/';
+export const meetURLPattern = /^https:\/\/meet\.google\.com\/[a-z0-9]{3}-[a-z0-9]{4}-[a-z0-9]{3}$/;
 
 type MeetingMessages = Record<string, string>;
 const englishMessages: MeetingMessages = en;
 const intlCache = createIntlCache();
 
-export type MeetingPopup = {
-    close: () => void;
-    location: {
-        href: string;
-    };
-};
-
 export type MeetingActionDeps = {
     start: (channelId: string) => Promise<string>;
-    openWindow: () => MeetingPopup | null;
+    openWindow: (url: string) => void;
     notify: (message: string) => void;
 };
 
@@ -33,11 +26,8 @@ export function formatFallbackError(): string {
     return formatMessage('google_meet.start_error', 'Couldn’t start the Google Meet call. Please try again.');
 }
 
-export function formatPopupBlocked(): string {
-    return formatMessage(
-        'google_meet.popup_blocked',
-        'The Google Meet link was posted, but the browser blocked the new tab. Open it from the channel.',
-    );
+export function isMeetURL(value: string): boolean {
+    return meetURLPattern.test(value);
 }
 
 function showError(message: string): void {
@@ -47,17 +37,13 @@ function showError(message: string): void {
     window.alert(message);
 }
 
-function openBlankWindow(): MeetingPopup | null {
-    const popup = window.open('about:blank', '_blank');
-    if (popup) {
-        popup.opener = null;
-    }
-    return popup;
+function openInNewTab(url: string): void {
+    window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 const defaultDeps: MeetingActionDeps = {
     start: startMeeting,
-    openWindow: openBlankWindow,
+    openWindow: openInNewTab,
     notify: showError,
 };
 
@@ -75,23 +61,14 @@ export async function startMeetingInChannel(channelId: string, deps: Partial<Mee
         return;
     }
 
-    // Open the tab synchronously while the click still has a user gesture, then navigate it
-    // once the server has created the post. On failure close the blank tab and report why.
-    const popup = openWindow();
     try {
         const meetingURL = await start(channelId);
-        if (!meetingURL.startsWith(meetURLPrefix)) {
-            popup?.close();
+        if (!isMeetURL(meetingURL)) {
             notify(formatFallbackError());
             return;
         }
-        if (!popup) {
-            notify(formatPopupBlocked());
-            return;
-        }
-        popup.location.href = meetingURL;
+        openWindow(meetingURL);
     } catch (error) {
-        popup?.close();
         notify(errorMessage(error));
     }
 }

@@ -2,11 +2,15 @@ package main
 
 import (
 	"reflect"
+	"strings"
+	"unicode"
 
 	"github.com/pkg/errors"
 
-	"github.com/devgears-pro/mattermost-plugin-google-meet/server/meeting"
+	"github.com/devgears-pro/mattermost-plugin-google-meet/server/secrets"
 )
+
+const maxCredentialSettingLength = 1024
 
 // configuration captures the plugin's external configuration as exposed in the Mattermost server
 // configuration, as well as values computed from the configuration. Any public fields will be
@@ -20,8 +24,14 @@ import (
 // If you add non-reference types to your configuration struct, be sure to rewrite Clone as a deep
 // copy appropriate for your types.
 type configuration struct {
-	// MeetURL is the default Google Meet room URL used in channels without a channel override.
-	MeetURL string
+	// GoogleClientID is the OAuth 2.0 web client ID from Google Cloud Console.
+	GoogleClientID string
+
+	// GoogleClientSecret is the OAuth 2.0 web client secret from Google Cloud Console.
+	GoogleClientSecret string
+
+	// EncryptionKey is a base64-encoded 32-byte AES-256-GCM key used to encrypt the shared OAuth token.
+	EncryptionKey string
 }
 
 // Clone shallow copies the configuration. Your implementation may require a deep copy if
@@ -72,28 +82,53 @@ func (p *Plugin) setConfiguration(configuration *configuration) {
 	p.configuration = configuration
 }
 
-// validateConfiguration requires the default Meet URL and checks it's a Google Meet room URL.
+// validateConfiguration normalizes and validates the plugin settings. An all-empty configuration
+// is valid and means the plugin is not configured yet: the webapp still loads, and clicking the
+// button shows a user-only configuration message until an admin saves valid settings.
 func validateConfiguration(c *configuration) error {
 	if c == nil {
-		return errors.New("MeetURL is required and must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
+		return errors.New("configuration is required")
 	}
 
-	if c.MeetURL == "" {
-		return errors.New("MeetURL is required and must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
+	c.GoogleClientID = strings.TrimSpace(c.GoogleClientID)
+	c.GoogleClientSecret = strings.TrimSpace(c.GoogleClientSecret)
+	c.EncryptionKey = strings.TrimSpace(c.EncryptionKey)
+
+	if c.GoogleClientID == "" && c.GoogleClientSecret == "" && c.EncryptionKey == "" {
+		return nil
 	}
 
-	normalized, err := meeting.ValidateRoomURL(c.MeetURL)
-	if err != nil {
-		return errors.Wrap(err, "MeetURL must be a Google Meet room URL like https://meet.google.com/xxx-xxxx-xxx")
+	if c.GoogleClientID == "" || c.GoogleClientSecret == "" || c.EncryptionKey == "" {
+		return errors.New("Google OAuth Client ID, Client Secret and Encryption Key must all be set")
 	}
-	c.MeetURL = normalized
+	if err := validateCredentialSetting(c.GoogleClientID); err != nil {
+		return errors.Wrap(err, "Google OAuth Client ID")
+	}
+	if err := validateCredentialSetting(c.GoogleClientSecret); err != nil {
+		return errors.Wrap(err, "Google OAuth Client Secret")
+	}
+	if _, err := secrets.ParseKey(c.EncryptionKey); err != nil {
+		return errors.Wrap(err, "Encryption Key")
+	}
+	return nil
+}
+
+func validateCredentialSetting(value string) error {
+	if value == "" || len(value) > maxCredentialSettingLength {
+		return errors.New("must be between 1 and 1024 characters")
+	}
+	for _, r := range value {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return errors.New("must not contain whitespace or control characters")
+		}
+	}
 	return nil
 }
 
 // OnConfigurationChange is invoked when configuration changes may have been made.
 // Mattermost persists plugin settings even when this hook returns an error, so an invalid
 // setting is logged and ignored: the running plugin keeps its last valid configuration, and
-// after a restart the plugin starts without a default room until a valid URL is saved.
+// after a restart the plugin starts unconfigured until valid settings are saved.
 func (p *Plugin) OnConfigurationChange() error {
 	configuration := new(configuration)
 

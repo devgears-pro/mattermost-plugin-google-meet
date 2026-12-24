@@ -4,7 +4,7 @@
 
 <h1 align="center">Google Meet for Mattermost</h1>
 
-<p align="center"><strong>Start a Google Meet call in any Mattermost channel with one click. No Google Workspace, OAuth or API keys required.</strong></p>
+<p align="center"><strong>Create a brand-new Google Meet link in any Mattermost channel, DM or group message with one click. One shared Google account is connected once by a system admin; everyone else just clicks.</strong></p>
 
 <p align="center">
   <a href="https://github.com/devgears-pro/mattermost-plugin-google-meet/actions/workflows/ci.yml"><img src="https://github.com/devgears-pro/mattermost-plugin-google-meet/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI status"></a>
@@ -13,93 +13,104 @@
   <a href="https://github.com/devgears-pro/mattermost-plugin-google-meet/releases/latest"><img src="https://img.shields.io/github/v/release/devgears-pro/mattermost-plugin-google-meet" alt="Latest release"></a>
 </p>
 
-Google Meet for Mattermost is a small plugin for teams that already have a Google Meet room. Click the Google Meet icon in a channel header to post the channel's room link and open it in a new tab, or use `/meet` from the message box. It works on Mattermost Team Edition and Enterprise Edition, with no external service accounts or secrets.
+Google Meet for Mattermost lets any Mattermost user create and post a fresh Google Meet link without connecting a Google account. Click the Google Meet camera icon in the header of a channel, direct message or group message. The plugin creates a new Google Calendar event with a Google Meet conference on the shared account's secondary calendar, posts the link in the conversation as the person who clicked, and opens it in a new tab.
 
-## Why no Google Workspace or OAuth?
+It works with a free Gmail account (no Google Workspace required) and supports Mattermost Team Edition and Enterprise Edition (`min_server_version` `11.7.0`).
 
-The plugin works with a Meeting URL you already have. It does not call Google APIs, does not ask users to sign in to Google, and does not store OAuth tokens or credentials. You configure one default `https://meet.google.com/...` URL, optionally override it for individual channels, and the plugin posts that link in Mattermost. Google Meet handles joining in the browser the same way any other Meet link does.
+## How it works
 
-This makes the plugin a good fit for:
+A Mattermost system admin connects one shared Google account once:
 
-- Mattermost Team Edition or air-gapped setups without Google Cloud projects.
-- Teams that use one standing Meet room per team or project.
-- Admins who want one-click calls without managing Google OAuth apps.
+1. The admin configures a Google OAuth 2.0 web client in the plugin settings and runs `/meet connect`.
+2. The plugin requests only the `https://www.googleapis.com/auth/calendar.app.created` scope. This lets it create and manage a secondary calendar and events on it, without access to the shared account's primary calendar.
+3. On the first successful connection the plugin creates a secondary calendar named `Mattermost Meet` and stores its ID.
+4. The shared OAuth token is encrypted with AES-256-GCM using the plugin's Encryption Key and stored in plugin KV. The plugin refreshes the access token shortly before it expires.
 
-If you need per-user meeting creation, recurring subscriptions, or recordings and transcripts, see the [official Mattermost Google Meet plugin](https://github.com/mattermost/mattermost-plugin-google-meet) comparison below.
+On every click by any Mattermost user:
 
-## Features
+1. The header button calls `POST /plugins/pro.devgears.google-meet/api/v1/start` with the current `channel_id` and normal Mattermost session/CSRF headers.
+2. The server authenticates the user from `Mattermost-User-ID`, checks that the channel exists and that the user has `PermissionCreatePost` in that open channel, private channel, DM or group message.
+3. The server reads the shared account's access token, refreshing it if needed, and collects the email addresses of the channel/DM/GM members through the Mattermost plugin API.
+4. Google Calendar `events.insert` creates a 30-minute event with `conferenceDataVersion=1`, a unique `conferenceData.createRequest.requestId`, `conferenceSolutionKey.type=hangoutsMeet`, the member emails as `attendees`, and `sendUpdates=none`. If Google returns conference data as pending, the plugin briefly retries `events.get`.
+5. The returned `hangoutLink` or video `entryPoints[].uri` is validated as a canonical `https://meet.google.com/<3-4-3>` link.
+6. The link is posted in the conversation as the user who clicked, and returned as `meeting_url` so the webapp can open it in a new tab with `noopener,noreferrer`.
 
-- **Channel header button**: one click posts the current channel's Google Meet link (without a topic) and opens it in a new tab. It opens a blank tab synchronously during the click so strict popup blockers do not stop the call, then navigates it on success.
-- **`/meet` slash command**: start a call with an optional topic, manage per-channel rooms, and show the resolved room.
-- **Per-channel rooms**: each channel, DM or group message can use the global default or its own room override stored in plugin KV.
-- **Clear ephemeral feedback**: confirmations, help and errors from `/meet` are only visible to the user who ran the command.
-- **No Google Cloud setup**: no Google API keys, OAuth client, Workspace account or outbound HTTP calls.
-- **Mattermost-native permissions**: room changes respect system admin, channel admin and DM/GM participant rules.
-- **Automatic cleanup**: archiving a channel removes its room override.
+The calendar event is intentionally **never deleted**. Invitees can join without the host only while the event exists; deleting it makes Google Meet ask for host admission again. Events stay in the shared account's `Mattermost Meet` secondary calendar.
 
-## Install
+## Google Cloud setup
 
-### One-line install from a release
+The plugin is self-hosted, so each Mattermost admin creates their own Google Cloud OAuth client. No credentials are shipped with the plugin.
 
-```bash
-mmctl plugin install-url https://github.com/devgears-pro/mattermost-plugin-google-meet/releases/latest/download/pro.devgears.google-meet.tar.gz
-mmctl plugin enable pro.devgears.google-meet
-```
+1. **Create a Google Cloud project** at <https://console.cloud.google.com/> and enable the **Google Calendar API** under **APIs & Services > Library**.
+2. **Configure the OAuth consent screen** under **APIs & Services > OAuth consent screen**:
+   - User type: **External** for a personal/free Gmail account (choose **Internal** if your Google Workspace organization allows it).
+   - App name, support email and developer contact email: your choice.
+   - Scopes: add only `https://www.googleapis.com/auth/calendar.app.created`.
+   - If publishing status is **Testing**, add the shared Google account's email under **Test users**.
+   - **Publishing status notes**:
+     - While the app is in **Testing**, Google issues refresh tokens that expire after **7 days** for external apps with this scope. Re-run `/meet connect` weekly, or publish the app.
+     - In **Production**, an unverified app shows Google's "unverified app" warning during connection and has Google's 100-user limit. Complete Google's verification process if you need to remove the warning or support more users. A personal self-hosted setup can stay unverified if the admin accepts the warning; publish and verify according to your organization's policy.
+3. **Create an OAuth 2.0 Client ID** under **APIs & Services > Credentials > Create credentials > OAuth client ID**:
+   - Application type: **Web application**.
+   - Authorized redirect URI: `<SiteURL>/plugins/pro.devgears.google-meet/api/v1/oauth/callback`
+     - Replace `<SiteURL>` with the exact Mattermost **Site URL** configured in **System Console > Environment > Web Server > Site URL**, for example `https://chat.example.com`. The URI must match Google's configured redirect URI exactly: scheme, host, optional subpath and path, with no trailing slash after `callback`.
+     - Google requires HTTPS except for localhost.
+   - Copy the **Client ID** and **Client Secret**.
+4. **Generate an Encryption Key**: use a random 32-byte key encoded as base64, for example:
+   ```bash
+   openssl rand -base64 32
+   ```
+   Keep it secret. Changing this key makes the stored token unreadable, so the admin must run `/meet connect` again.
+5. **Save plugin settings** in Mattermost under **System Console > Plugins > Google Meet**:
+   - Google OAuth Client ID
+   - Google OAuth Client Secret
+   - Encryption Key (base64-encoded 32 bytes)
+6. **Connect the shared account** as a Mattermost system admin: run `/meet connect` in any channel, open the ephemeral link, sign in with the shared Google account (a free Gmail account works) and approve the Calendar permission. The plugin creates the `Mattermost Meet` secondary calendar and finishes on a confirmation page.
 
-If `mmctl` is not connected to your server yet, run `mmctl auth login <server-url>` first.
+The Mattermost server needs outbound HTTPS access to `accounts.google.com`, `oauth2.googleapis.com` and `www.googleapis.com`.
 
-### Or build and install locally
-
-```bash
-make dist
-mmctl plugin add dist/pro.devgears.google-meet.tar.gz
-mmctl plugin enable pro.devgears.google-meet
-```
-
-You can also upload `dist/pro.devgears.google-meet.tar.gz` in **System Console > Plugins > Plugin Management** and enable **Google Meet**. Plugin uploads must be enabled on the server (`PluginSettings.EnableUploads`).
+To disconnect, a system admin runs `/meet disconnect`. This clears the stored token, secondary calendar ID and pending OAuth state from the plugin KV. It does not delete the `Mattermost Meet` calendar or its existing events from the shared Google account; remove them in Google Calendar and revoke the app in the shared Google account's security settings if needed.
 
 ## Configuration
 
-Open **System Console > Plugins > Google Meet** and set:
-
-| Setting | Key | Type | Required | Default | Description |
+| Setting | Key | Type | Required | Secret | Description |
 | --- | --- | --- | --- | --- | --- |
-| Google Meet Room URL | `MeetURL` | text | Yes | none | Default room URL. Must be a clean canonical `https://meet.google.com/xxx-xxxx-xxx` link with a 3-4-3 lowercase letter or digit meeting code. |
+| Google OAuth Client ID | `GoogleClientID` | text | Yes to enable | No | OAuth 2.0 Web application Client ID from Google Cloud Console. |
+| Google OAuth Client Secret | `GoogleClientSecret` | text | Yes to enable | Yes | OAuth 2.0 Web application Client Secret from Google Cloud Console. |
+| Encryption Key | `EncryptionKey` | text | Yes to enable | Yes | Base64-encoded 32-byte key used to encrypt the stored Google OAuth token. Generate with `openssl rand -base64 32`. |
 
-The plugin validates `MeetURL` in `OnConfigurationChange`. Mattermost persists the raw setting even when the hook returns an error, so an invalid or empty value is logged with `LogError` and ignored while the plugin process keeps its last valid value. After a restart, if the persisted value is still invalid, the plugin starts without a global default room (channel overrides still work) and `/meet` returns a clear "No Google Meet room is configured" error until an admin saves a valid URL. A valid change applies without reactivating the plugin.
+An all-empty configuration is accepted so the plugin can be installed before setup; clicking the button then shows a configuration message and posts nothing to the channel. If only some fields are set or the Encryption Key is invalid, `OnConfigurationChange` logs an error and the running plugin keeps its previous valid configuration. After a restart the plugin starts unconfigured until valid settings are saved. Valid changed settings apply without reactivating the plugin.
 
-Accepted URLs are canonical `https://meet.google.com/<meeting-code>` links with a 3-4-3 lowercase letter or digit code. Query strings, fragments, extra paths, userinfo, ports, whitespace, control characters and Unicode format characters such as U+FEFF are rejected.
+## User flow
 
-Each channel can override the default with `/meet room set`, or return to it with `/meet room clear`. Room resolution order is:
+Regular users never see OAuth or connect commands:
 
-1. Per-channel KV override at `room_<channelID>`.
-2. Global `MeetURL` plugin setting.
-3. A clear "No Google Meet room is configured" error.
+1. Click the Google Meet camera icon in the header of a channel, direct message or group message.
+2. If the plugin and shared account are ready, a new Meet event is created on the shared account's `Mattermost Meet` calendar with the conversation members as attendees, the link is posted in the conversation as the clicking user, and the link opens in a new tab with `noopener,noreferrer`.
+3. Every click creates a new unique event and link.
+4. If the plugin is not configured or the shared token is invalid, the server sends an ephemeral message only to the user and does not post anything in the channel. The webapp also shows the error.
 
-## `/meet` usage
+## Slash commands
+
+Slash commands are for connection administration only. Regular users do not need them; they only click the header button.
 
 | Command | What it does | Who can use it |
 | --- | --- | --- |
-| `/meet [topic]` or `/meet start [topic]` | Posts the channel's Meet link, with the optional topic, and replies with an ephemeral confirmation. | Anyone who can post in the channel. |
-| `/meet room set <url>` | Validates a clean `https://meet.google.com/<meeting-code>` URL and stores a per-channel room override. | System admins, channel admins in public and private channels, and any participant in a DM or group message. |
-| `/meet room clear` | Removes the channel override so the global default applies again. | Same as `/meet room set`. |
-| `/meet room show` | Shows the resolved room and whether it is the channel override or the global default. | Channel members. |
-| `/meet help` | Shows the command reference. | Everyone. |
+| `/meet connect` | Returns an ephemeral Google authorization link that expires after 10 minutes. The link connects the shared Google account and creates the `Mattermost Meet` secondary calendar. | System admins only. |
+| `/meet disconnect` | Clears the stored shared OAuth token, secondary calendar ID and pending OAuth state. | System admins only. |
+| `/meet help` (or `/meet`) | Shows click guidance to regular users and the admin command reference to system admins. | Everyone. |
 
-Room set and clear require a system admin, a channel admin (a channel member with the `channel_admin` role) in a public or private channel, or any participant in a DM or group message. Team admins do not get room management unless they are also system admins or channel admins.
+There is no `/meet [topic]` start command and no room management command. Static room URLs such as the removed `MeetURL` setting are not used.
 
-Examples:
+## Limitations and privacy
 
-```text
-/meet Weekly sync
-/meet start Sprint planning
-/meet room set https://meet.google.com/xxx-xxxx-xxx
-/meet room show
-/meet room clear
-/meet help
-```
-
-You can also click the Google Meet camera icon in the channel header. The button calls `POST /plugins/pro.devgears.google-meet/api/v1/start` with `{"channel_id": "..."}` only (no topic), posts the returned link as the user, opens a blank tab synchronously in the click handler, sets its location to the returned Meet URL, and closes the tab on failure. Use `/meet [topic]` or `/meet start [topic]` when you want a topic in the post; the slash command replies ephemerally instead of opening a tab.
+- **Matching Google email is required to join without host admission.** Channel, DM or group message member emails from Mattermost are added to the Calendar event as attendees. A participant must join the Meet with a Google account whose email matches their Mattermost email. Someone with a different Google account, a late joiner who was not a member when the button was clicked, or an uninvited user may see Google Meet's ask-to-join screen.
+- **Events are kept on purpose.** The plugin never deletes the calendar event because deleting it makes Google Meet require host admission again. Events accumulate in the `Mattermost Meet` secondary calendar of the shared account, one per click. The shared account is a service account; regular Mattermost users do not see its calendar.
+- **Free Gmail group call limit.** Google limits free Gmail group calls with 3 or more participants to 60 minutes. This is a Google limit, not a plugin limit.
+- **One shared account.** All users create meetings through the single shared Google account connected by the admin. The plugin does not support per-user OAuth connections or multiple shared accounts.
+- **OAuth token lifetime.** A Google Cloud app in Testing gets refresh tokens that expire after 7 days for this scope; reconnect with `/meet connect`. An unverified Production app shows a warning and has Google's 100-user limit; see the Google Cloud setup notes.
+- **Privacy: member emails go to Google Calendar.** To build the attendee list, the plugin reads the email addresses of members of the channel, DM or group message where the button was clicked and sends them to Google Calendar as event `attendees` with `sendUpdates=none` (so Google does not send invitation emails). The plugin does not send message content to Google. The shared OAuth token is stored encrypted in plugin KV; the secondary calendar ID and a short-lived hashed OAuth state are also stored in plugin KV. Logs never include tokens, client secrets, encryption keys, OAuth codes or member emails.
+- **Setup requirements.** Requires Google Cloud OAuth credentials, a configured Mattermost `SiteURL` matching the Google redirect URI, and outbound HTTPS access to Google. No Google Workspace account is required.
 
 ## Differences from the official Mattermost Google Meet plugin
 
@@ -107,78 +118,89 @@ The [official Mattermost Google Meet plugin](https://github.com/mattermost/matte
 
 | | This plugin | Official Mattermost plugin |
 | --- | --- | --- |
-| Google account / Workspace | Not required | Each user connects a Google account through OAuth |
-| Google Cloud setup | None | Requires a Google Cloud project with the Google Meet REST API and OAuth client credentials (Google Calendar API is optional for calendar-synced posts) |
+| Google account / Workspace | One shared Google account connected once by a Mattermost system admin; free Gmail works | Each user connects their own Google account through OAuth |
+| Google Cloud setup | Google Calendar API, Web OAuth client, redirect URI, encryption key, one admin `/meet connect` | Requires a Google Cloud project with the Google Meet REST API and OAuth client credentials (Google Calendar API optional) |
 | Mattermost compatibility | Team Edition and Enterprise Edition, `min_server_version` `11.7.0` | `min_server_version` `12.0.0`; official README marks it beta and outside Mattermost Enterprise support entitlements |
-| Meeting behavior | Posts a configured room URL; one global default plus optional per-channel overrides | Creates a new Meet link as the connected Google user |
-| Extras | One-click button, `/meet` commands, per-channel rooms, room show/clear | Subscriptions to recurring spaces, conference-start notifications, recordings/transcripts/smart notes posts, per-user `authuser` index |
-| Setup effort | Set one URL in the plugin settings | Google Cloud, OAuth credentials, OAuth connect flow per user |
-
-Choose this plugin when you want one-click links without Google Cloud or OAuth. Choose the official plugin when you need new per-user meeting creation or Google-side meeting artifacts.
+| Meeting behavior | Creates a new Meet link and Calendar event per click as the shared account, posts the link as the clicking user | Creates a new Meet link as each connected Google user |
+| Extras | One-click button, admin `/meet connect` and `/meet disconnect`, shared secondary calendar `Mattermost Meet` with member attendees | Subscriptions to recurring spaces, conference-start notifications, recordings/transcripts/smart notes posts, per-user `authuser` index |
+| Setup effort | Google Cloud, OAuth credentials, encryption key, one admin connection | Google Cloud, OAuth credentials, OAuth connect flow per user |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     Button["Channel header button"] -->|"POST /api/v1/start"| API["HTTP API\nserver/api"]
-    Slash["/meet slash command"] --> Command["Command handler\nserver/command"]
+    Connect["/meet connect | disconnect | help"] --> Command["Command handler\nserver/command"]
+    Callback["Google OAuth callback\nGET /api/v1/oauth/callback"] --> API
     API --> Service["Meeting service\nserver/meeting"]
     Command --> Service
-    Service --> Permissions["Mattermost permission checks"]
-    Service --> KV[("Plugin KV\nroom overrides")]
-    Service --> Config["MeetURL plugin setting"]
-    Service --> Posts["CreatePost in channel"]
+    Service --> Permissions["Mattermost permission and member APIs"]
+    Service --> KV[("Plugin KV\nencrypted OAuth token\ncalendar ID\nhashed one-time state")]
+    Service --> OAuth["Google OAuth\nAuthorization Code + refresh"]
+    Service --> Calendar["Google Calendar API\nsecondary calendar + events"]
+    Service --> Posts["CreatePost / ephemeral feedback"]
 ```
 
 The code is split by responsibility:
 
-- `server/configuration.go`: loads and validates the global `MeetURL` setting in `OnConfigurationChange`.
-- `server/meeting/`: URL validation, room resolution, permission rules, audit records, and posting the meeting link.
-- `server/store/kvstore/`: channel room overrides stored under `room_<channelID>`.
-- `server/api/`: authenticated `POST /api/v1/start` endpoint with JSON errors for validation and business failures, request size limits, and panic recovery (unexpected panics return a plain-text 500 so the plugin process stays up).
-- `server/command/`: `/meet` parsing, autocomplete registration and ephemeral responses.
-- `server/plugin.go`: plugin lifecycle, command execution and `ChannelWillBeArchived` cleanup of channel room overrides.
+- `server/configuration.go`: loads, normalizes and validates `GoogleClientID`, `GoogleClientSecret` and `EncryptionKey` in `OnConfigurationChange`.
+- `server/google/`: Google OAuth 2.0 Authorization Code/token refresh client and Calendar API client (`calendars.insert`, `events.insert` with `conferenceData`, pending `events.get` retry), token JSON encoding and UUID generation.
+- `server/secrets/`: base64 AES-256 key parsing and AES-GCM encrypt/decrypt with random nonces.
+- `server/meeting/`: link creation workflow, canonical Meet URL validation, permission checks, channel/DM/GM attendee collection, post creation, ephemeral configuration feedback, admin connect/disconnect, one-time hashed CSRF state, OAuth callback handling, audit records and Google error sanitization.
+- `server/store/kvstore/`: encrypted OAuth token record, secondary calendar ID and hashed OAuth state record.
+- `server/api/`: authenticated `POST /api/v1/start`, the state-protected OAuth callback, JSON errors for validation and business failures, request size limits and panic recovery.
+- `server/command/`: `/meet connect`, `/meet disconnect` and `/meet help` parsing and ephemeral responses.
+- `server/plugin.go`: plugin lifecycle, configuration snapshot and service wiring.
 - `webapp/src/client.ts`: typed API client; sends the Mattermost session and CSRF token through `Client4.getOptions`.
-- `webapp/src/meeting.ts`: action logic for starting a meeting, opening a blank popup synchronously and navigating it on success, closing it on failure, and showing errors.
-- `webapp/src/components/google_meet_icon.tsx` and `webapp/src/index.tsx`: UI icon and channel header button registration.
+- `webapp/src/meeting.ts`: action logic calling `/api/v1/start`, validating the returned canonical Meet URL, opening it in a new tab with `noopener,noreferrer`, and showing errors.
+- `webapp/src/components/google_meet_icon.tsx` and `webapp/src/index.tsx`: official Google Meet icon and channel header button registration.
 
 ## Security notes
 
-- **Authentication**: `/api/v1/start` trusts only the `Mattermost-User-ID` header set by Mattermost after session authentication and returns `401` JSON when it is missing. The acting user is never read from the request body.
-- **Authorization**: the server checks `HasPermissionToChannel` for posting and channel membership/admin rules for room overrides on every slash command and API entry point. Room set/clear checks happen in one service function shared by all paths and require a system admin, a channel member with the `channel_admin` role in public/private channels, or a DM/GM participant.
-- **Input validation**: IDs are checked with `model.IsValidId`, topics are capped at 300 characters, and room URLs must be canonical `https://meet.google.com/<meeting-code>` links with a 3-4-3 lowercase letter or digit code. Query strings, fragments, extra paths, lookalike hosts, credentials, ports, non-HTTPS schemes, whitespace, control characters and Unicode format characters such as U+FEFF are rejected on configuration, on `/meet room set` and when resolving stored overrides. This prevents stored Markdown injection from room URLs. The webapp also verifies the returned URL uses the Meet prefix before opening it.
-- **CSRF and state changes**: state-changing API calls use `POST`; the webapp uses `Client4.getOptions` so the session CSRF token is included. Request bodies are capped at 1 MiB.
-- **Popup safety**: the header button opens a blank tab synchronously in the click handler, clears its `opener`, navigates it only after the server returns a validated Meet URL, and closes it on failure.
-- **Error handling**: validation and business errors return JSON. Unexpected panics are recovered, logged and returned as a plain-text 500 so the plugin process stays up; internal error details are never returned to clients.
-- **No secrets or external calls**: the plugin stores no OAuth tokens or secrets, makes no outbound HTTP requests, and only stores room URLs in plugin KV. Error details are logged server-side with `LogError` and generic messages are returned to clients; logs never include message content or tokens.
-- **Audit trail**: starting a meeting and setting/clearing a room write Mattermost audit records, including denied attempts. Records contain actor, session, IP address and request path metadata plus the validated channel ID and result; they never contain room URLs, topics, message content or tokens.
+- **Authentication**: `/api/v1/start` trusts only the `Mattermost-User-ID` header set by Mattermost after session authentication and returns `401` JSON when it is missing. The acting user is never read from the request body. The OAuth callback is a top-level Google redirect, so it cannot require a Mattermost session; it requires a one-time, unguessable CSRF state whose SHA-256 hash is stored for 10 minutes, compared in constant time and consumed before the authorization code is exchanged.
+- **Authorization**: starting a meeting checks `HasPermissionToChannel` with `PermissionCreatePost` and verifies the channel exists on every API call. `/meet connect` and `/meet disconnect` require `PermissionManageSystem` on the server. Regular users never connect Google accounts and do not need OAuth.
+- **CSRF and state changes**: state-changing API calls use `POST`; the webapp uses `Client4.getOptions` so the session CSRF token is included. The OAuth callback is a GET by OAuth protocol design and is protected by the one-time state. Request bodies are capped at 1 MiB.
+- **Secrets and tokens**: Client Secret and Encryption Key use secret plugin settings. The shared OAuth token is encrypted with AES-256-GCM using a fresh random nonce and associated data before being written to plugin KV; `invalid_grant` clears the stored token and calendar ID. Tokens, client secrets, encryption keys, OAuth authorization codes and state values are never logged or returned to clients. Google token and Calendar responses are not echoed in errors; clients receive generic messages. Outbound Google requests use a client timeout, and OAuth/Calendar endpoints are fixed and allowlisted.
+- **Least privilege**: OAuth scope is only `https://www.googleapis.com/auth/calendar.app.created`. The plugin creates one secondary calendar and manages events on it; it does not touch the shared account's primary calendar.
+- **Input validation**: channel IDs are checked with `model.IsValidId`. Meet URLs accepted from Google and opened by the webapp must be canonical `https://meet.google.com/<3-4-3>` links with lowercase letters or digits; query strings, fragments, extra paths, lookalike hosts, credentials, ports, non-HTTPS schemes, whitespace, control characters and Unicode format characters are rejected. The webapp also verifies the returned URL matches the canonical pattern before calling `window.open(..., 'noopener,noreferrer')`. OAuth callback pages are static HTML with `Cache-Control: no-store`, CSP and `Referrer-Policy: no-referrer`.
+- **Audit trail**: starting a meeting, starting connection, disconnecting and OAuth callback completion write Mattermost audit records, including denied attempts. Records contain actor, session, IP address and request path metadata plus the validated channel ID where applicable; they never contain tokens, secrets, member emails, meeting links or message content.
+- **Privacy**: channel/DM/GM member email addresses are sent to Google Calendar as event attendees. This required data flow and its matching-email limitation are documented above.
 - **Supply chain**: dependencies are pinned in `bun.lock` and `go.sum`; CI runs lint, type checks, coverage tests, manifest validation, a bundle build, pinned `govulncheck@v1.11.0`, `bun audit --production`, CodeQL and OpenSSF Scorecard. Release artifacts include a `.sha256` sidecar. Dev-only ESLint/Jest toolchain advisories reported by a full `bun audit` do not ship in the plugin bundle.
 
 ## FAQ
 
 **Do I need Google Workspace?**
-No. The plugin only posts and opens `https://meet.google.com/...` URLs. Your users join with whichever Google account their browser uses.
+No. A free Gmail account can be the shared account, and Mattermost users do not need Workspace either. Free Gmail group calls with 3 or more participants are limited by Google to 60 minutes. An admin needs a Google Cloud project to create the OAuth client.
 
-**Does it create a new meeting link every time?**
-No. It posts the configured room URL, which is usually the right behavior for a team room. Use `/meet room set <url>` to give a channel its own room, or the official plugin if you need new per-user links.
+**Does every click create a new meeting link?**
+Yes. Each click creates a new Calendar event and conference on the shared account's `Mattermost Meet` secondary calendar, posts the new link in the active conversation as the clicking user, and returns it for opening in a new tab. Two clicks produce two different links.
 
-**Can different channels use different rooms?**
-Yes. A channel override takes precedence over the global `MeetURL`. DMs and group messages can have their own overrides too.
+**Why must participants use a Google account with their Mattermost email?**
+The plugin adds the Mattermost channel, DM or group message member emails to the Calendar event as attendees. Google Meet lets an attendee join without the host while the event exists only when their Google account email matches an attendee email. Someone using another Google account, or joining after the click from outside the member list, may get an ask-to-join request.
 
-**Why do I get "No Google Meet room is configured"?**
-Neither `MeetURL` nor a channel override is set. A system admin can set `MeetURL` in the plugin settings, or a channel admin/participant can run `/meet room set <url>` in the channel.
+**Why are calendar events not deleted?**
+The event must stay in the `Mattermost Meet` calendar for invitees to join without the host. Deleting the event makes Google Meet ask for host admission again. Events accumulate in that secondary calendar; they are not visible to regular Mattermost users.
+
+**Why does `/meet connect` stop working after a week?**
+A Google Cloud app in **Testing** publishing status gets refresh tokens that expire after 7 days for this scope. Re-run `/meet connect` to reconnect, or publish the app to Production (note the unverified-app warning and 100-user limit until verification). The plugin handles expired or revoked tokens by clearing the stored token and showing the admin-configuration message on the next click.
+
+**What happens if the plugin is not configured or the token is invalid?**
+The server sends an ephemeral message only to the user and does not post in the channel; the webapp also shows the error message. A system admin should set all three plugin settings and run `/meet connect` again.
+
+**Do I need to see OAuth or connect commands as a regular user?**
+No. Regular users only click the Google Meet icon in a conversation header. `/meet connect` and `/meet disconnect` are system-admin-only commands; `/meet help` shows click guidance to regular users.
 
 **Does it work on Mattermost Team Edition?**
-Yes. `min_server_version` is `11.7.0` and the plugin uses standard Mattermost plugin APIs available in Team Edition and Enterprise Edition. Repository tests cover the Go service, commands, API and webapp logic; a live Mattermost server compatibility matrix is not part of this repository's CI.
-
-**Why do I see a browser alert when clicking the header button?**
-The button closes the blank tab and shows an alert with the server error when a meeting can't be started, for example when no room is configured or the request fails. If the browser blocks the new tab, it tells the user the link was posted so they can open it from the channel. `/meet` shows the same feedback as an ephemeral message.
+Yes. `min_server_version` is `11.7.0` and the plugin uses standard Mattermost plugin APIs available in Team Edition and Enterprise Edition. Repository tests cover the Go service, OAuth/Calendar HTTP clients, commands, API and webapp logic; live compatibility and Google account behavior are verified during release QA.
 
 **What data does the plugin store?**
-Room override URLs in plugin KV under `room_<channelID>`, removed when the channel is archived. Mattermost audit records include actor/session/IP/path metadata and the validated channel ID only, never room URLs, topics or message content. No tokens or secrets are stored.
+In plugin KV: the encrypted shared OAuth token, the `Mattermost Meet` secondary calendar ID, and a short-lived SHA-256 hash of the pending OAuth CSRF state. It does not store rooms or static Meet URLs. Mattermost audit records include actor/session/IP/path metadata and the validated channel ID only, never tokens, member emails, links or message content. Member emails are sent to Google Calendar as attendees when a meeting is created.
 
-**Which room URLs are accepted?**
-Only clean canonical `https://meet.google.com/xxx-xxxx-xxx` links with a 3-4-3 lowercase letter or digit meeting code. Query strings, fragments, extra paths and formatting characters are rejected.
+**Why do I see a browser alert when clicking the header button?**
+The button shows an alert with the server error when a meeting cannot be started, for example when the plugin is not configured, the shared token is invalid, or the request fails. If the browser blocks the new tab, the link was still posted in the conversation and can be opened from there. The server also sends an ephemeral message for configuration/token errors.
+
+**Which meeting URLs are accepted?**
+Only clean canonical `https://meet.google.com/<meeting-code>` links with a 3-4-3 lowercase letter or digit code. Query strings, fragments, extra paths, lookalike hosts and formatting characters are rejected.
 
 **Why no Node.js requirement?**
 The webapp tooling uses Bun 1.5.0 for install, scripts, build and tests. CI and the Makefile use Bun only.

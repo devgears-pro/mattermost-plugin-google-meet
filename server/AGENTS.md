@@ -20,8 +20,8 @@ On `/plugins/{id}/...` requests the server strips spoofed `Mattermost-User-ID` a
 - Errors go through `writeError` (logs the cause, returns a generic message).
 - SQL uses placeholders; no user input in `os/exec`; check user-supplied path parts with `filepath.IsLocal`.
 - Outbound HTTP uses a client with a timeout. User-supplied URLs must be `https` and on an allowlist, so the plugin can't reach internal services. Never forward Mattermost tokens.
-- Settings holding credentials get `"secret": true`. Encrypt per-user OAuth tokens before storing them (AES-GCM, key from a generated setting). Never return plugin config to non-admins.
-- State changes write an audit record: `plugin.MakeAuditRecordWithContext` + `defer p.API.LogAuditRec`, then `Success()` (see `meeting.Service.SetRoom` and `Start`). Record denied attempts too, and only validated IDs, never content, credentials or config.
+- Settings holding credentials get `"secret": true`. Encrypt OAuth tokens before storing them (AES-GCM, key from a generated setting). Never return plugin config to non-admins.
+- State changes write an audit record: `plugin.MakeAuditRecordWithContext` + `defer p.API.LogAuditRec`, then `Success()` (see `meeting.Service.Start`, `Connect`, `Disconnect` and `HandleOAuthCallback`). Record denied attempts too, and only validated IDs, never content, credentials or config.
 - KV read-modify-write uses `SetAtomicWithRetries`; background jobs use `cluster.Schedule`. The plugin runs on every cluster node.
 - Inline hooks (`MessageWillBePosted`, `MessageWillBeUpdated`, `FileWillBeUploaded`) block the user's request: keep them fast. Goroutines you start need their own `recover`.
 - Before releasing: `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...`.

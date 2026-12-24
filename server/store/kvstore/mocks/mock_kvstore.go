@@ -12,6 +12,7 @@ package mocks
 import (
 	reflect "reflect"
 
+	kvstore "github.com/devgears-pro/mattermost-plugin-google-meet/server/store/kvstore"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -39,45 +40,131 @@ func (m *MockKVStore) EXPECT() *MockKVStoreMockRecorder {
 	return m.recorder
 }
 
-// DeleteChannelRoom mocks base method.
-func (m *MockKVStore) DeleteChannelRoom(channelID string) error {
+// DeleteCalendarID mocks base method.
+func (m *MockKVStore) DeleteCalendarID() error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteChannelRoom", channelID)
+	ret := m.ctrl.Call(m, "DeleteCalendarID")
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// DeleteChannelRoom indicates an expected call of DeleteChannelRoom.
-func (mr *MockKVStoreMockRecorder) DeleteChannelRoom(channelID any) *gomock.Call {
+// DeleteCalendarID indicates an expected call of DeleteCalendarID.
+func (mr *MockKVStoreMockRecorder) DeleteCalendarID() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteChannelRoom", reflect.TypeOf((*MockKVStore)(nil).DeleteChannelRoom), channelID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteCalendarID", reflect.TypeOf((*MockKVStore)(nil).DeleteCalendarID))
 }
 
-// GetChannelRoom mocks base method.
-func (m *MockKVStore) GetChannelRoom(channelID string) (string, error) {
+// DeleteOAuthState mocks base method.
+func (m *MockKVStore) DeleteOAuthState() error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetChannelRoom", channelID)
+	ret := m.ctrl.Call(m, "DeleteOAuthState")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteOAuthState indicates an expected call of DeleteOAuthState.
+func (mr *MockKVStoreMockRecorder) DeleteOAuthState() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteOAuthState", reflect.TypeOf((*MockKVStore)(nil).DeleteOAuthState))
+}
+
+// DeleteOAuthToken mocks base method.
+func (m *MockKVStore) DeleteOAuthToken() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteOAuthToken")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteOAuthToken indicates an expected call of DeleteOAuthToken.
+func (mr *MockKVStoreMockRecorder) DeleteOAuthToken() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteOAuthToken", reflect.TypeOf((*MockKVStore)(nil).DeleteOAuthToken))
+}
+
+// GetCalendarID mocks base method.
+func (m *MockKVStore) GetCalendarID() (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetCalendarID")
 	ret0, _ := ret[0].(string)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetChannelRoom indicates an expected call of GetChannelRoom.
-func (mr *MockKVStoreMockRecorder) GetChannelRoom(channelID any) *gomock.Call {
+// GetCalendarID indicates an expected call of GetCalendarID.
+func (mr *MockKVStoreMockRecorder) GetCalendarID() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetChannelRoom", reflect.TypeOf((*MockKVStore)(nil).GetChannelRoom), channelID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCalendarID", reflect.TypeOf((*MockKVStore)(nil).GetCalendarID))
 }
 
-// SetChannelRoom mocks base method.
-func (m *MockKVStore) SetChannelRoom(channelID, roomURL string) error {
+// GetOAuthState mocks base method.
+func (m *MockKVStore) GetOAuthState() (kvstore.OAuthState, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SetChannelRoom", channelID, roomURL)
+	ret := m.ctrl.Call(m, "GetOAuthState")
+	ret0, _ := ret[0].(kvstore.OAuthState)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetOAuthState indicates an expected call of GetOAuthState.
+func (mr *MockKVStoreMockRecorder) GetOAuthState() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetOAuthState", reflect.TypeOf((*MockKVStore)(nil).GetOAuthState))
+}
+
+// GetOAuthToken mocks base method.
+func (m *MockKVStore) GetOAuthToken() ([]byte, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetOAuthToken")
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetOAuthToken indicates an expected call of GetOAuthToken.
+func (mr *MockKVStoreMockRecorder) GetOAuthToken() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetOAuthToken", reflect.TypeOf((*MockKVStore)(nil).GetOAuthToken))
+}
+
+// SetCalendarID mocks base method.
+func (m *MockKVStore) SetCalendarID(calendarID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetCalendarID", calendarID)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// SetChannelRoom indicates an expected call of SetChannelRoom.
-func (mr *MockKVStoreMockRecorder) SetChannelRoom(channelID, roomURL any) *gomock.Call {
+// SetCalendarID indicates an expected call of SetCalendarID.
+func (mr *MockKVStoreMockRecorder) SetCalendarID(calendarID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetChannelRoom", reflect.TypeOf((*MockKVStore)(nil).SetChannelRoom), channelID, roomURL)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetCalendarID", reflect.TypeOf((*MockKVStore)(nil).SetCalendarID), calendarID)
+}
+
+// SetOAuthState mocks base method.
+func (m *MockKVStore) SetOAuthState(state kvstore.OAuthState) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetOAuthState", state)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetOAuthState indicates an expected call of SetOAuthState.
+func (mr *MockKVStoreMockRecorder) SetOAuthState(state any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetOAuthState", reflect.TypeOf((*MockKVStore)(nil).SetOAuthState), state)
+}
+
+// SetOAuthToken mocks base method.
+func (m *MockKVStore) SetOAuthToken(token []byte) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetOAuthToken", token)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetOAuthToken indicates an expected call of SetOAuthToken.
+func (mr *MockKVStoreMockRecorder) SetOAuthToken(token any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetOAuthToken", reflect.TypeOf((*MockKVStore)(nil).SetOAuthToken), token)
 }

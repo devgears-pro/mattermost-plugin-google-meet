@@ -10,14 +10,11 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest/mock"
+	"github.com/mattermost/mattermost/server/public/pluginapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
-
-	"github.com/devgears-pro/mattermost-plugin-google-meet/server/store/kvstore/mocks"
 )
 
-// quietTestAPI wraps plugintest.API so request logging doesn't need mock expectations.
 type quietTestAPI struct {
 	*plugintest.API
 	errorLogs []string
@@ -35,42 +32,64 @@ func (a *quietTestAPI) LogError(msg string, _ ...any) {
 }
 
 func TestOnConfigurationChange(t *testing.T) {
+	t.Run("accepts valid Google OAuth settings", func(t *testing.T) {
+		rawAPI := &plugintest.API{}
+		t.Cleanup(func() { rawAPI.AssertExpectations(t) })
+		rawAPI.On("LoadPluginConfiguration", mock.Anything).Run(func(args mock.Arguments) {
+			dest := args.Get(0).(*configuration)
+			dest.GoogleClientID = " 123456.apps.googleusercontent.com "
+			dest.GoogleClientSecret = "test-client-value"
+			dest.EncryptionKey = validKey()
+		}).Return(nil).Once()
+		api := newQuietTestAPI(rawAPI)
+		p := &Plugin{}
+		p.API = api
+
+		err := p.OnConfigurationChange()
+
+		require.NoError(t, err)
+		assert.Equal(t, "123456.apps.googleusercontent.com", p.getConfiguration().GoogleClientID)
+		assert.Equal(t, "test-client-value", p.getConfiguration().GoogleClientSecret)
+		assert.Equal(t, validKey(), p.getConfiguration().EncryptionKey)
+		assert.Empty(t, api.errorLogs)
+	})
+
+	t.Run("accepts an empty unconfigured plugin", func(t *testing.T) {
+		rawAPI := &plugintest.API{}
+		t.Cleanup(func() { rawAPI.AssertExpectations(t) })
+		rawAPI.On("LoadPluginConfiguration", mock.Anything).Return(nil).Once()
+		api := newQuietTestAPI(rawAPI)
+		p := &Plugin{}
+		p.API = api
+
+		err := p.OnConfigurationChange()
+
+		require.NoError(t, err)
+		assert.Equal(t, &configuration{}, p.getConfiguration())
+		assert.Empty(t, api.errorLogs)
+	})
+
 	for name, tc := range map[string]struct {
-		loaded  string
-		want    string
-		wantErr bool
+		loaded configuration
 	}{
-		"accepts a Meet room URL": {
-			loaded: "https://meet.google.com/abc-defg-hij",
-			want:   "https://meet.google.com/abc-defg-hij",
-		},
-		"normalizes the host": {
-			loaded: "https://MEET.GOOGLE.COM/abc-defg-hij",
-			want:   "https://meet.google.com/abc-defg-hij",
-		},
-		"rejects an empty URL": {
-			loaded:  "",
-			wantErr: true,
-		},
-		"rejects a non-Meet URL": {
-			loaded:  "https://example.com/abc-defg-hij",
-			wantErr: true,
-		},
-		"rejects http": {
-			loaded:  "http://meet.google.com/abc-defg-hij",
-			wantErr: true,
-		},
-		"rejects a URL with surrounding whitespace": {
-			loaded:  " https://meet.google.com/abc-defg-hij ",
-			wantErr: true,
-		},
+		"missing client secret": {loaded: configuration{GoogleClientID: "client-id", EncryptionKey: validKey()}},
+		"invalid encryption key": {loaded: configuration{
+			GoogleClientID:     "client-id",
+			GoogleClientSecret: "client-secret",
+			EncryptionKey:      "not-a-key",
+		}},
+		"whitespace inside client ID": {loaded: configuration{
+			GoogleClientID:     "client id",
+			GoogleClientSecret: "client-secret",
+			EncryptionKey:      validKey(),
+		}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run("rejects "+name, func(t *testing.T) {
 			rawAPI := &plugintest.API{}
 			t.Cleanup(func() { rawAPI.AssertExpectations(t) })
 			rawAPI.On("LoadPluginConfiguration", mock.Anything).Run(func(args mock.Arguments) {
 				dest := args.Get(0).(*configuration)
-				dest.MeetURL = tc.loaded
+				*dest = tc.loaded
 			}).Return(nil).Once()
 			api := newQuietTestAPI(rawAPI)
 			p := &Plugin{}
@@ -78,16 +97,10 @@ func TestOnConfigurationChange(t *testing.T) {
 
 			err := p.OnConfigurationChange()
 
-			if tc.wantErr {
-				require.Error(t, err)
-				assert.Empty(t, p.getConfiguration().MeetURL)
-				require.NotEmpty(t, api.errorLogs)
-				assert.Contains(t, api.errorLogs[0], "Invalid Google Meet plugin configuration")
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, p.getConfiguration().MeetURL)
-			assert.Empty(t, api.errorLogs)
+			require.Error(t, err)
+			assert.Empty(t, p.getConfiguration().GoogleClientID)
+			require.NotEmpty(t, api.errorLogs)
+			assert.Contains(t, api.errorLogs[0], "Invalid Google Meet plugin configuration")
 		})
 	}
 
@@ -112,85 +125,49 @@ func TestOnConfigurationChange(t *testing.T) {
 		api := newQuietTestAPI(rawAPI)
 		p := &Plugin{}
 		p.API = api
-		p.setConfiguration(&configuration{MeetURL: "https://meet.google.com/abc-defg-hij"})
+		p.setConfiguration(validConfiguration())
 		rawAPI.On("LoadPluginConfiguration", mock.Anything).Run(func(args mock.Arguments) {
 			dest := args.Get(0).(*configuration)
-			dest.MeetURL = "https://example.com/not-meet"
+			dest.GoogleClientID = "new-client-id"
+			dest.GoogleClientSecret = ""
 		}).Return(nil).Once()
 
 		err := p.OnConfigurationChange()
 
 		require.Error(t, err)
-		assert.Equal(t, "https://meet.google.com/abc-defg-hij", p.getConfiguration().MeetURL)
+		assert.Equal(t, "123456.apps.googleusercontent.com", p.getConfiguration().GoogleClientID)
+		assert.Equal(t, "test-client-value", p.getConfiguration().GoogleClientSecret)
 		require.NotEmpty(t, api.errorLogs)
 	})
 }
 
-func TestInvalidPersistedConfigurationAtStartup(t *testing.T) {
-	rawAPI := &plugintest.API{}
-	t.Cleanup(func() { rawAPI.AssertExpectations(t) })
-	api := newQuietTestAPI(rawAPI)
-	p := &Plugin{}
-	p.API = api
-	p.Driver = &plugintest.Driver{}
-
-	rawAPI.On("LoadPluginConfiguration", mock.Anything).Run(func(args mock.Arguments) {
-		dest := args.Get(0).(*configuration)
-		dest.MeetURL = "https://meet.google.com/abc-defg-hij?x=\uFEFF[click](https://evil.example)"
-	}).Return(nil).Once()
-	require.Error(t, p.OnConfigurationChange())
-	assert.Empty(t, p.getConfiguration().MeetURL)
-	require.NotEmpty(t, api.errorLogs)
-
-	rawAPI.On("RegisterCommand", mock.Anything).Return(nil).Once()
-	require.NoError(t, p.OnActivate())
-
-	userID := model.NewId()
-	channelID := model.NewId()
-	override := "https://meet.google.com/xxx-yyyy-zzz"
-	rawAPI.On("KVGet", "room_"+channelID).Return([]byte(`"`+override+`"`), nil).Once()
-	rawAPI.On("HasPermissionToChannel", userID, channelID, model.PermissionReadChannel).Return(true).Once()
-	resp, appErr := p.ExecuteCommand(nil, &model.CommandArgs{
-		Command:   "/meet room show",
-		ChannelId: channelID,
-		UserId:    userID,
-	})
-	require.Nil(t, appErr)
-	require.NotNil(t, resp)
-	assert.Contains(t, resp.Text, override)
-	assert.Contains(t, resp.Text, "channel override")
-
-	otherChannelID := model.NewId()
-	rawAPI.On("HasPermissionToChannel", userID, otherChannelID, model.PermissionCreatePost).Return(true).Once()
-	rawAPI.On("GetChannel", otherChannelID).Return(&model.Channel{Id: otherChannelID, Type: model.ChannelTypeOpen}, nil).Once()
-	rawAPI.On("KVGet", "room_"+otherChannelID).Return(nil, nil).Once()
-	rawAPI.On("LogAuditRec", mock.Anything).Once()
-	resp, appErr = p.ExecuteCommand(nil, &model.CommandArgs{
-		Command:   "/meet",
-		ChannelId: otherChannelID,
-		UserId:    userID,
-	})
-	require.Nil(t, appErr)
-	require.NotNil(t, resp)
-	assert.Contains(t, resp.Text, "No Google Meet room is configured for this channel")
-}
-
 func TestConfigurationCopy(t *testing.T) {
-	original := &configuration{MeetURL: "https://meet.google.com/abc-defg-hij"}
+	original := &configuration{
+		GoogleClientID:     "client-id",
+		GoogleClientSecret: "client-secret",
+		EncryptionKey:      validKey(),
+	}
 	clone := original.Clone()
-	clone.MeetURL = "https://meet.google.com/xxx-yyyy-zzz"
+	clone.GoogleClientID = "other-client-id"
 
-	assert.Equal(t, "https://meet.google.com/abc-defg-hij", original.MeetURL)
-	assert.Equal(t, "https://meet.google.com/xxx-yyyy-zzz", clone.MeetURL)
+	assert.Equal(t, "client-id", original.GoogleClientID)
+	assert.Equal(t, "other-client-id", clone.GoogleClientID)
 
 	p := &Plugin{}
-	assert.Equal(t, "", p.getConfiguration().MeetURL)
+	assert.Equal(t, "", p.getConfiguration().GoogleClientID)
 }
 
 func TestPluginHooks(t *testing.T) {
 	rawAPI := &plugintest.API{}
 	t.Cleanup(func() { rawAPI.AssertExpectations(t) })
-	rawAPI.On("RegisterCommand", mock.Anything).Return(nil).Once()
+	var registered *model.Command
+	rawAPI.On("RegisterCommand", mock.MatchedBy(func(command *model.Command) bool {
+		registered = command
+		return true
+	})).Return(nil).Once()
+	rawAPI.On("HasPermissionTo", "regular-user", model.PermissionManageSystem).Return(false).Once()
+	rawAPI.On("KVGet", "oauth_state").Return(nil, nil).Once()
+	rawAPI.On("LogAuditRec", mock.Anything).Once()
 	p := &Plugin{}
 	p.API = newQuietTestAPI(rawAPI)
 	p.Driver = &plugintest.Driver{}
@@ -198,59 +175,55 @@ func TestPluginHooks(t *testing.T) {
 	require.NoError(t, p.OnActivate())
 	require.NotNil(t, p.httpHandler)
 	require.NotNil(t, p.commandClient)
+	require.NotNil(t, registered)
+	assert.Equal(t, "meet", registered.Trigger)
+	assert.False(t, registered.AutoComplete)
+	assert.NotContains(t, registered.AutoCompleteHint, "room")
+	assert.NotContains(t, registered.AutoCompleteDesc, "room")
 
 	resp, appErr := p.ExecuteCommand(nil, &model.CommandArgs{
 		Command:   "/meet help",
 		ChannelId: model.NewId(),
-		UserId:    model.NewId(),
+		UserId:    "regular-user",
 	})
 	require.Nil(t, appErr)
 	require.NotNil(t, resp)
 	assert.Equal(t, model.CommandResponseTypeEphemeral, resp.ResponseType)
-	assert.Contains(t, resp.Text, "/meet room set <url>")
+	assert.Contains(t, resp.Text, "Click the Google Meet button")
+	assert.NotContains(t, resp.Text, "/meet connect")
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/start", strings.NewReader(`{"channel_id":"`+model.NewId()+`"}`))
 	p.ServeHTTP(nil, w, r)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
+
+	callbackRecorder := httptest.NewRecorder()
+	callbackRequest := httptest.NewRequest(http.MethodGet, "/api/v1/oauth/callback?state=bad&code=bad", nil)
+	p.ServeHTTP(nil, callbackRecorder, callbackRequest)
+	assert.Equal(t, http.StatusBadRequest, callbackRecorder.Code)
+	assert.Contains(t, callbackRecorder.Body.String(), "Couldn’t connect the Google account")
 }
 
-func TestChannelWillBeArchived(t *testing.T) {
-	t.Run("deletes the channel room override", func(t *testing.T) {
-		rawAPI := &plugintest.API{}
-		t.Cleanup(func() { rawAPI.AssertExpectations(t) })
-		api := newQuietTestAPI(rawAPI)
-		store := mocks.NewMockKVStore(gomock.NewController(t))
-		p := &Plugin{kvstore: store}
-		p.API = api
-		channelID := model.NewId()
-		store.EXPECT().DeleteChannelRoom(channelID).Return(nil)
+func TestSiteURLAndMeetingConfig(t *testing.T) {
+	siteURL := " https://chat.example.com/mattermost/ "
+	rawAPI := &plugintest.API{}
+	t.Cleanup(func() { rawAPI.AssertExpectations(t) })
+	rawAPI.On("GetConfig").Return(&model.Config{
+		ServiceSettings: model.ServiceSettings{SiteURL: &siteURL},
+	}).Twice()
+	p := &Plugin{}
+	p.API = rawAPI
+	p.Driver = &plugintest.Driver{}
+	p.client = pluginapi.NewClient(p.API, p.Driver)
+	p.setConfiguration(validConfiguration())
 
-		assert.Equal(t, "", p.ChannelWillBeArchived(nil, &model.Channel{Id: channelID}))
-		assert.Empty(t, api.errorLogs)
-	})
+	assert.Equal(t, "https://chat.example.com/mattermost/", p.siteURL())
+	cfg := p.meetingConfig()
+	assert.Equal(t, "123456.apps.googleusercontent.com", cfg.ClientID)
+	assert.Equal(t, "test-client-value", cfg.ClientSecret)
+	assert.Equal(t, validKey(), cfg.EncryptionKey)
+	assert.Equal(t, "https://chat.example.com/mattermost/", cfg.SiteURL)
 
-	t.Run("logs cleanup errors without blocking archive", func(t *testing.T) {
-		rawAPI := &plugintest.API{}
-		t.Cleanup(func() { rawAPI.AssertExpectations(t) })
-		api := newQuietTestAPI(rawAPI)
-		store := mocks.NewMockKVStore(gomock.NewController(t))
-		p := &Plugin{kvstore: store}
-		p.API = api
-		channelID := model.NewId()
-		store.EXPECT().DeleteChannelRoom(channelID).Return(errors.New("kv unavailable"))
-
-		assert.Equal(t, "", p.ChannelWillBeArchived(nil, &model.Channel{Id: channelID}))
-		require.NotEmpty(t, api.errorLogs)
-		assert.Contains(t, api.errorLogs[0], "Failed to delete Google Meet room for archived channel")
-	})
-
-	t.Run("ignores nil or malformed channels", func(t *testing.T) {
-		store := mocks.NewMockKVStore(gomock.NewController(t))
-		p := &Plugin{kvstore: store}
-		p.API = newQuietTestAPI(&plugintest.API{})
-
-		assert.Equal(t, "", p.ChannelWillBeArchived(nil, nil))
-		assert.Equal(t, "", p.ChannelWillBeArchived(nil, &model.Channel{Id: "not-a-channel-id"}))
-	})
+	p.client = nil
+	assert.Empty(t, p.siteURL())
 }

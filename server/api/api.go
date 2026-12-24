@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"runtime/debug"
 	"time"
@@ -25,7 +26,7 @@ type Handler struct {
 	router    *mux.Router
 }
 
-// NewHandler serves the plugin's authenticated routes under /api/v1.
+// NewHandler serves the plugin's authenticated routes under /api/v1 and the OAuth callback.
 func NewHandler(pluginAPI plugin.API, meetings *meeting.Service) *Handler {
 	h := &Handler{pluginAPI: pluginAPI, meetings: meetings}
 	h.router = h.initRouter()
@@ -39,6 +40,12 @@ func (h *Handler) initRouter() *mux.Router {
 	// body size limit, or security headers it applies to its own REST API.
 	// logRequests comes first so it records the 500 written by recoverPanic.
 	router.Use(h.logRequests, h.recoverPanic, limitRequestBody, setSecurityHeaders)
+
+	// The OAuth callback is a top-level browser redirect from Google, so it cannot rely on a
+	// Mattermost session header. It is protected by the one-time CSRF state checked by the
+	// meeting service. Register it before the /api/v1 subrouter so it bypasses
+	// MattermostAuthorizationRequired.
+	router.HandleFunc("/api/v1/oauth/callback", h.handleOAuthCallback)
 
 	apiRouter := router.PathPrefix("/api/v1").Subrouter()
 	apiRouter.Use(h.MattermostAuthorizationRequired)
@@ -97,7 +104,7 @@ func (h *Handler) logRequests(next http.Handler) http.Handler {
 
 		next.ServeHTTP(rec, r)
 
-		// The query string is omitted because it may carry tokens or other secrets.
+		// The query string is omitted because it may carry OAuth codes, state or other secrets.
 		log.With(logger.LogContext{
 			"method":   r.Method,
 			"path":     r.URL.Path,
@@ -171,7 +178,6 @@ func setSecurityHeaders(next http.Handler) http.Handler {
 
 type startRequest struct {
 	ChannelID string `json:"channel_id"`
-	Topic     string `json:"topic"`
 }
 
 type startResponse struct {
@@ -189,13 +195,70 @@ func (h *Handler) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	meetingURL, err := h.meetings.Start(pluginContext(r), r.URL.Path, r.Header.Get("Mattermost-User-ID"), body.ChannelID, body.Topic)
+	meetingURL, err := h.meetings.Start(pluginContext(r), r.URL.Path, r.Header.Get("Mattermost-User-ID"), body.ChannelID)
 	if err != nil {
 		writeMeetingError(w, r, err, "Failed to start a Google Meet call")
 		return
 	}
 
 	writeJSON(w, r, http.StatusOK, startResponse{MeetingURL: meetingURL})
+}
+
+const (
+	callbackSuccessHTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Google Meet connected</title></head>
+<body><h1>Google Meet is connected</h1><p>You can close this tab and return to Mattermost.</p></body>
+</html>
+`
+	callbackDeniedHTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Google Meet authorization cancelled</title></head>
+<body><h1>Google authorization was cancelled</h1><p>You can close this tab and run <code>/meet connect</code> again in Mattermost.</p></body>
+</html>
+`
+	callbackFailureHTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Google Meet connection failed</title></head>
+<body><h1>Couldn’t connect the Google account</h1><p>Ask a Mattermost system administrator to check the Google Meet plugin settings and logs, then run <code>/meet connect</code> again.</p></body>
+</html>
+`
+)
+
+func (h *Handler) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	query := r.URL.Query()
+	err := h.meetings.HandleOAuthCallback(pluginContext(r), r.URL.Path, query.Get("state"), query.Get("code"), query.Get("error"))
+	if err != nil {
+		requestLogger(r).WithError(err).Errorf("Google OAuth callback failed")
+		status := http.StatusInternalServerError
+		body := callbackFailureHTML
+		if errors.Is(err, meeting.ErrInvalidOAuthState) || errors.Is(err, meeting.ErrOAuthDenied) {
+			status = http.StatusBadRequest
+		}
+		if errors.Is(err, meeting.ErrOAuthDenied) {
+			body = callbackDeniedHTML
+		}
+		writeHTML(w, status, body)
+		return
+	}
+
+	writeHTML(w, http.StatusOK, callbackSuccessHTML)
+}
+
+func writeHTML(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
 }
 
 // writeMeetingError turns meeting errors into responses. Unexpected errors are logged and
@@ -208,10 +271,8 @@ func writeMeetingError(w http.ResponseWriter, r *http.Request, err error, failur
 		writeError(w, r, http.StatusForbidden, "You don't have permission to post in this channel", nil)
 	case errors.Is(err, meeting.ErrChannelNotFound):
 		writeError(w, r, http.StatusNotFound, "Channel not found", nil)
-	case errors.Is(err, meeting.ErrNoRoom):
-		writeError(w, r, http.StatusBadRequest, "No Google Meet room is configured for this channel", nil)
-	case errors.Is(err, meeting.ErrTopicTooLong):
-		writeError(w, r, http.StatusBadRequest, fmt.Sprintf("Topic is too long (maximum %d characters)", meeting.MaxTopicRunes), nil)
+	case errors.Is(err, meeting.ErrNotConfigured):
+		writeError(w, r, http.StatusServiceUnavailable, meeting.NotConfiguredMessage, nil)
 	default:
 		writeError(w, r, http.StatusInternalServerError, failure, err)
 	}
